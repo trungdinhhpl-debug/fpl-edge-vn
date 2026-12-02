@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Gameweek, Player, ProjectionSnapshot
+from app.models import Gameweek, Player, PlayerProjection, ProjectionSnapshot
 from app.services.model_performance import (
     MIN_SAMPLE,
     MIN_XMINS_FOR_SCORING,
@@ -56,6 +56,27 @@ REALIZED_IDENTIFIERS = (
     "penalties_saved",
     "defensive_contribution",
 )
+
+# Khoản điểm thật (identifier trong `explain` của FPL) -> khoản tương ứng của mô
+# hình (các cột xp_* của `player_projections`). Identifier lạ rơi vào "other".
+_COMPONENT_OF_IDENTIFIER = {
+    "minutes": "appearance",
+    "goals_scored": "goals",
+    "assists": "assists",
+    "clean_sheets": "clean_sheet",
+    "saves": "saves",
+    "penalties_saved": "saves",
+    "bonus": "bonus",
+    "defensive_contribution": "defcon",
+    "goals_conceded": "negative",
+    "yellow_cards": "negative",
+    "red_cards": "negative",
+    "own_goals": "negative",
+    "penalties_missed": "negative",
+}
+COMPONENTS = ("appearance", "goals", "assists", "clean_sheet", "saves", "bonus",
+              "defcon", "negative", "other")
+POSITION_LABEL = {1: "GK", 2: "DEF", 3: "MID", 4: "FWD"}
 
 # Giả định cho phép thử "phút thật" (xem `xp_with_actual_minutes`).
 STARTER_MINUTES = 80.0      # người đá chính đá trung bình khoảng chừng này
@@ -459,6 +480,73 @@ def _ols_r2(xs: list[list[float]], y: list[float]) -> float | None:
     return None if ss_tot == 0 else 1.0 - float((resid ** 2).sum()) / ss_tot
 
 
+def actual_components(explain: list[dict]) -> dict[str, float]:
+    """Điểm thật tách theo đúng các khoản mà mô hình tách (cộng qua mọi trận)."""
+    out = dict.fromkeys(COMPONENTS, 0.0)
+    for fx in explain or []:
+        for s in fx.get("stats") or []:
+            comp = _COMPONENT_OF_IDENTIFIER.get(s.get("identifier"), "other")
+            out[comp] += float(s.get("points") or 0)
+    return out
+
+
+def model_components(pp: PlayerProjection) -> dict[str, float]:
+    """xP tách khoản; "other" là phần xP không nằm trong 8 cột (làm tròn, điều chỉnh)."""
+    out = {
+        "appearance": pp.xp_appearance or 0.0, "goals": pp.xp_goals or 0.0,
+        "assists": pp.xp_assists or 0.0, "clean_sheet": pp.xp_clean_sheet or 0.0,
+        "saves": pp.xp_saves or 0.0, "bonus": pp.xp_bonus or 0.0,
+        "defcon": pp.xp_defcon or 0.0, "negative": pp.xp_negative or 0.0,
+    }
+    out["other"] = (pp.xp or 0.0) - sum(out.values())
+    return out
+
+
+def _version_key(v: str | None) -> tuple:
+    """'xp-0.14.0' -> (0, 14, 0); so sánh được thay vì so chuỗi ('0.9' > '0.14')."""
+    parts = []
+    for tok in (v or "").replace("xp-", "").split("."):
+        parts.append(int(tok) if tok.isdigit() else -1)
+    return tuple(parts)
+
+
+def _bias_block(rows: list[dict]) -> dict:
+    """Trung bình từng khoản: mô hình vs thật vs tiên tri, cho một nhóm dòng."""
+    out: dict = {"n": len(rows)}
+    if len(rows) < MIN_SAMPLE:
+        return out
+
+    def mean(xs):
+        return round(statistics.fmean(xs), 3)
+
+    out["xp"] = mean(r["xp"] for r in rows)
+    out["actual"] = mean(r["actual"] for r in rows)
+    out["bias"] = round(out["actual"] - out["xp"], 3)   # > 0: mô hình đoán THẤP
+    with_oracle = [r for r in rows if r["oracle_total"] is not None]
+    if len(with_oracle) >= MIN_SAMPLE:
+        # tiên tri không có bonus — cộng bonus THẬT vào để cùng thước với xP
+        out["oracle_plus_bonus"] = mean(
+            r["oracle_total"] + r["act_comp"]["bonus"] for r in with_oracle
+        )
+    comp_rows = [r for r in rows if r["model_comp"] is not None]
+    out["n_with_components"] = len(comp_rows)
+    if len(comp_rows) >= MIN_SAMPLE:
+        comps = {}
+        for c in COMPONENTS:
+            m = mean(r["model_comp"][c] for r in comp_rows)
+            a = mean(r["act_comp"][c] for r in comp_rows)
+            comps[c] = {"model": m, "actual": a, "gap": round(a - m, 3)}
+        # Bàn/kiến tạo/sạch lưới thật rất nhiễu; bản tiên tri (từ xG, xA, xGC
+        # thật) cho biết phần lệch là do mô hình hay do may rủi dứt điểm.
+        for c, key in (("goals", "oracle_goals"), ("assists", "oracle_assists"),
+                       ("clean_sheet", "oracle_cs")):
+            vals = [r[key] for r in comp_rows if r[key] is not None]
+            if len(vals) >= MIN_SAMPLE:
+                comps[c]["oracle"] = mean(vals)
+        out["components"] = comps
+    return out
+
+
 def diagnostics(db: Session,
                 live: Callable[[int, bool], dict[int, dict]] | None = None) -> dict:
     """Ba phép đo để chọn cải tiến cho vòng tới — trên dự báo ĐÃ ĐÓNG BĂNG.
@@ -468,6 +556,9 @@ def diagnostics(db: Session,
     2. Phút thi đấu: P(đá chính) đã nói gì và chuyện gì xảy ra, theo từng nhóm.
     3. Kèo ghi bàn đã lưu TRƯỚC deadline: có chứa thông tin về cơ hội ghi bàn mà
        xP chưa có không (R² tăng thêm khi thêm kèo vào xP để giải thích xG thật).
+    4. Lệch hệ thống: xP trung bình so với điểm thật theo vị trí, theo từng khoản
+       điểm, theo mức xP — và riêng cho phiên bản engine mới nhất. Lệch dồn vào
+       một vị trí thì bảng chuyển nhượng thiên vị vị trí đó.
     """
     from app import scoring
     from app.models import PlayerGoalOdds
@@ -524,6 +615,19 @@ def diagnostics(db: Session,
         key = (o.gameweek, o.player_id)
         odds[key] = odds.get(key, 0.0) + (-math.log(1.0 - p))
 
+    # Thành phần xP: `player_projections` chỉ bị xoá–ghi lại cho các vòng SẮP TỚI,
+    # nên dòng của một vòng đã qua là lần chạy cuối trước khi vòng đó rời tầm dự
+    # báo. Chỉ dùng khi xP của nó khớp bản đóng băng — tức là cùng một lần chạy.
+    pp_by_key: dict[tuple[int, int], PlayerProjection] = {
+        (pp.gameweek, pp.player_id): pp
+        for pp in db.scalars(
+            select(PlayerProjection).where(
+                PlayerProjection.gameweek.in_(list(by_gw) or [-1])
+            )
+        ).all()
+    }
+    comp_match = comp_mismatch = 0
+
     rows = []
     for gw in sorted(by_gw):
         try:
@@ -536,7 +640,22 @@ def diagnostics(db: Session,
             st = el["stats"]
             pos = positions.get(s.player_id) or 3
             op = oracle_points(st, el["explain"], pos) if el["explain"] else None
+            pp = pp_by_key.get((gw, s.player_id))
+            mcomp = None
+            if pp is not None:
+                if abs((pp.xp or 0.0) - float(s.xp or 0)) <= 0.01:
+                    mcomp = model_components(pp)
+                    comp_match += 1
+                else:
+                    comp_mismatch += 1
             rows.append({
+                "version": s.model_version,
+                "model_comp": mcomp,
+                "act_comp": actual_components(el["explain"]),
+                "oracle_total": op["total"] if op else None,
+                "oracle_goals": op["goals"] if op else None,
+                "oracle_assists": op["assists"] if op else None,
+                "oracle_cs": op["clean_sheet"] if op else None,
                 "gw": gw, "pos": pos, "xp": float(s.xp or 0), "p_start": float(s.p_start or 0),
                 "xmins": float(s.xmins or 0),
                 "minutes": int(st.get("minutes") or 0),
@@ -608,9 +727,44 @@ def diagnostics(db: Session,
         "played_only": odds_block([r for r in rows if r["minutes"] > 0], "Chỉ người có ra sân"),
     }
 
+    # ---- 4. mô hình lệch ở đâu: theo vị trí, theo từng khoản, theo mức xP ----
+    latest = max((r["version"] for r in rows), key=_version_key, default=None)
+
+    def by_position(sub: list[dict]) -> list[dict]:
+        return [
+            {"position": POSITION_LABEL[p], **_bias_block([r for r in sub if r["pos"] == p])}
+            for p in (1, 2, 3, 4)
+        ]
+
+    def by_xp_band(sub: list[dict]) -> list[dict]:
+        out = []
+        for lo, hi, label in ((0, 2, "< 2"), (2, 4, "2–4"), (4, 6, "4–6"),
+                              (6, 99, "≥ 6")):
+            g = [r for r in sub if lo <= r["xp"] < hi]
+            blk = _bias_block(g)
+            blk.pop("components", None)
+            out.append({"band": label, **blk})
+        return out
+
+    latest_rows = [r for r in rows if r["version"] == latest]
+    bias = {
+        "components_matched": comp_match,
+        "components_mismatched": comp_mismatch,
+        "all": {"overall": _bias_block(rows), "by_position": by_position(rows),
+                "by_xp_band": by_xp_band(rows)},
+        "latest_version": {
+            "version": latest,
+            "gameweeks": sorted({r["gw"] for r in latest_rows}),
+            "overall": _bias_block(latest_rows),
+            "by_position": by_position(latest_rows),
+            "by_xp_band": by_xp_band(latest_rows),
+        },
+    }
+
     return {
         "season": season,
         "freshness": freshness,
         "minutes": {"summary": minutes_summary, "by_p_start": buckets},
         "goal_odds": goal_odds,
+        "bias": bias,
     }

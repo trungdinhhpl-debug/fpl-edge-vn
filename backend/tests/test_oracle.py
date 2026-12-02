@@ -130,12 +130,19 @@ def test_diagnostics_uses_only_odds_fetched_before_deadline(db):
     from datetime import datetime, timedelta, timezone
 
     from app import scoring
-    from app.models import Gameweek, Player, PlayerGoalOdds, ProjectionSnapshot
+    from app.models import (
+        Gameweek,
+        Player,
+        PlayerGoalOdds,
+        PlayerProjection,
+        ProjectionSnapshot,
+    )
     from app.services.oracle import diagnostics
 
     try:
         db.query(ProjectionSnapshot).delete()
         db.query(PlayerGoalOdds).delete()
+        db.query(PlayerProjection).filter(PlayerProjection.gameweek == 1).delete()
         gw = db.get(Gameweek, 1)
         gw.finished, gw.data_checked = True, True
         dl = datetime(2026, 8, 21, 17, 30, tzinfo=timezone.utc)
@@ -157,6 +164,17 @@ def test_diagnostics_uses_only_odds_fetched_before_deadline(db):
                 fixture_id=1, player_id=p.id, gameweek=1, prob=0.0,
                 prob_raw=0.05 + 0.01 * i, fetched_at=fetched,
             ))
+            # Thành phần xP: 32 dòng đầu cùng lần chạy với bản đóng băng (xP khớp),
+            # 4 dòng là lần chạy khác (xP lệch) -> phải bị loại, 4 dòng không có.
+            if i < 32:
+                db.add(PlayerProjection(
+                    player_id=p.id, gameweek=1, xp=3.0, xp_appearance=1.8,
+                    xp_goals=0.6, xp_assists=0.3, xp_clean_sheet=0.2, xp_saves=0.0,
+                    xp_bonus=0.2, xp_defcon=0.1, xp_negative=-0.2, model_version="t",
+                ))
+            elif i % 2 == 0:
+                db.add(PlayerProjection(player_id=p.id, gameweek=1, xp=5.0,
+                                        model_version="t"))
         db.flush()
 
         out = diagnostics(db, live=lambda g, c: live)
@@ -164,8 +182,38 @@ def test_diagnostics_uses_only_odds_fetched_before_deadline(db):
         assert out["goal_odds"]["rows_before_deadline"] == 20
         assert out["goal_odds"]["all"]["n"] == 20
         assert out["minutes"]["summary"]["rows"] == 40
+
+        bias = out["bias"]
+        assert bias["components_matched"] == 32
+        assert bias["components_mismatched"] == 4          # i = 32, 34, 36, 38
+        overall = bias["all"]["overall"]
+        assert overall["n"] == 40
+        assert overall["n_with_components"] == 32
+        # explain chỉ có 90 phút = 2 điểm ra sân, không bàn, không kiến tạo
+        comps = overall["components"]
+        assert comps["appearance"]["gap"] == pytest.approx(0.2)
+        assert comps["goals"]["gap"] == pytest.approx(-0.6)
+        assert comps["other"]["model"] == pytest.approx(0.0, abs=1e-9)
+        assert bias["latest_version"]["version"] == "t"
+        assert [b["position"] for b in bias["all"]["by_position"]] == ["GK", "DEF", "MID", "FWD"]
     finally:
         db.rollback()
+
+
+def test_actual_components_and_version_order():
+    from app.services.oracle import _version_key, actual_components
+
+    explain = _explain(
+        (1, 90, {"goals_scored": 5, "bonus": 3, "yellow_cards": -1, "mystery_stat": 1}),
+        (2, 30, {"assists": 3}),
+    )
+    got = actual_components(explain)
+    assert got["appearance"] == 3          # 2 (90') + 1 (30')
+    assert got["goals"] == 5 and got["assists"] == 3 and got["bonus"] == 3
+    assert got["negative"] == -1
+    assert got["other"] == 1               # identifier lạ không bị mất
+    # so phiên bản theo SỐ: 0.14 mới hơn 0.9
+    assert _version_key("xp-0.14.0") > _version_key("xp-0.9.0")
 
 
 # ------------------------------------------------------------------ báo cáo ----
