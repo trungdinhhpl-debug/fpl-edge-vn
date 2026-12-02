@@ -157,6 +157,17 @@ def model_performance(db: Session = Depends(get_db)) -> dict:
     return build(db)
 
 
+@router.get("/model/oracle")
+def model_oracle(db: Session = Depends(get_db)) -> dict:
+    """Siêu tiên tri: trần của dự báo trước trận + thước chấm ít nhiễu.
+
+    Xem app/services/oracle.py. Gọi `/event/{gw}/live/` cho các vòng đã đá (có cache).
+    """
+    from app.services.oracle import oracle_report
+
+    return oracle_report(db)
+
+
 @router.post("/model/snapshot")
 def model_snapshot(db: Session = Depends(get_db), gameweek: int | None = None) -> dict:
     """Đóng băng dự báo của vòng sắp tới để sau này chấm được.
