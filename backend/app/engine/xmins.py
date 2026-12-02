@@ -289,3 +289,93 @@ def estimate_minutes(
         ci_high=round(ci_high, 1),
         reason=reason,
     )
+
+
+# ------------------------------------------------- bảo toàn suất đá chính ----
+# Mỗi trận mỗi đội có ĐÚNG 11 người đá chính, 1 trong số đó là thủ môn. Mô hình
+# trên chấm từng cầu thủ một nên không biết điều đó: đo GW14 mùa 2026/27, tổng
+# P(đá chính) mỗi đội chỉ 9,92 (Sunderland 7,83), và qua 12 vòng nhóm nào cũng đá
+# chính nhiều hơn mô hình nói (91% → 93%, 67% → 72%, 34% → 40%, 13% → 20%). Khi
+# một người chấn thương, suất của anh ta biến mất thay vì sang người thay thế.
+START_CAP = 0.985
+TEAM_START_SLOTS = {"GK": 1.0, "OUT": 10.0}   # người đá chính mỗi trận
+
+
+def _logit(p: float) -> float:
+    return math.log(p / (1.0 - p))
+
+
+def _shift(ps: list[float], target: float, cap: float = START_CAP) -> list[float]:
+    """Cộng cùng một hằng số c vào logit mọi p > 0 sao cho Σ min(cap, σ(logit p + c)) = target.
+
+    p = 0 (chấn thương, treo giò, đã rời đội) giữ nguyên 0. Người gần chắc suất
+    gần như không đổi; nhóm xoay tua ở giữa nhận phần lớn phần thiếu — đúng nơi
+    suất bị bỏ trống thật sự đi tới.
+    """
+    live = [min(max(p, 1e-6), cap) for p in ps if p > 0]
+    if not live:
+        return list(ps)
+    target = min(target, cap * len(live) - 1e-6)
+
+    def total(c: float) -> float:
+        return sum(min(cap, 1.0 / (1.0 + math.exp(-(_logit(p) + c)))) for p in live)
+
+    lo, hi = -20.0, 20.0
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        if total(mid) < target:
+            lo = mid
+        else:
+            hi = mid
+    c = 0.5 * (lo + hi)
+    return [
+        0.0 if p <= 0 else min(cap, 1.0 / (1.0 + math.exp(-(_logit(min(max(p, 1e-6), cap)) + c))))
+        for p in ps
+    ]
+
+
+def with_p_start(est: MinutesEstimate, p_start: float) -> MinutesEstimate:
+    """Ước lượng phút với P(đá chính) mới; P(ra sân) giữ nguyên trừ khi bị vượt.
+
+    Suất đá chính thêm vào lấy từ phần "vào sân từ ghế" trước, rồi mới từ phần
+    "không ra sân". P(đủ 60') đổi theo cùng tỷ lệ hoàn thành trận của người đó.
+    """
+    p_start = min(START_CAP, max(0.0, p_start))
+    p_appear = max(est.p_start + est.p_sub, p_start)
+    p_sub = max(0.0, p_appear - p_start)
+    completion = est.p_60_plus / est.p_start if est.p_start > 0 else DEFAULT_COMPLETION
+    xmins = p_start * E_MIN_START + p_sub * E_MIN_SUB
+    shift = xmins - est.xmins
+    return MinutesEstimate(
+        xmins=round(xmins, 1),
+        p_start=round(p_start, 3),
+        p_sub=round(p_sub, 3),
+        p_no_play=round(max(0.0, 1.0 - p_start - p_sub), 3),
+        p_60_plus=round(p_start * min(1.0, completion), 3),
+        confidence=est.confidence,
+        ci_low=round(max(0.0, est.ci_low + shift), 1),
+        ci_high=round(min(90.0, est.ci_high + shift), 1),
+        reason=est.reason,
+    )
+
+
+def rebalance_team_starts(estimates: dict[int, MinutesEstimate],
+                          group_of: dict[int, object],
+                          targets: dict[object, float]) -> dict[int, MinutesEstimate]:
+    """Chia lại P(đá chính) của MỘT đội cho mỗi nhóm cộng đúng số suất của nhóm.
+
+    `group_of[player_id]` là khoá nhóm (vd. "GK"/"OUT", hoặc từng tuyến) và
+    `targets[khoá]` là số người đá chính của nhóm ở một trận. Nhóm không có đích
+    thì giữ nguyên. Ước lượng là cho MỘT trận (vòng đôi cộng sau).
+    """
+    out = dict(estimates)
+    members: dict[object, list[int]] = {}
+    for pid in estimates:
+        g = group_of.get(pid)
+        if g in targets:
+            members.setdefault(g, []).append(pid)
+    for g, pids in members.items():
+        new = _shift([estimates[pid].p_start for pid in pids], targets[g])
+        for pid, p in zip(pids, new):
+            out[pid] = with_p_start(estimates[pid], p)
+    return out

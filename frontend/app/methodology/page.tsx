@@ -32,6 +32,15 @@ export default function MethodologyPage() {
             </code>
             <p>Đầu ra kèm P(đá chính), P(vào sân), P(không ra sân), khoảng tin cậy và lý do chính.</p>
             <p>
+              <b>Bảo toàn suất đá chính:</b> mỗi trận mỗi đội có đúng 11 người đá chính, 1 thủ
+              môn. Chấm riêng từng người thì suất của người chấn thương biến mất (GW14 tổng mỗi
+              đội chỉ 9,85, Sunderland 7,82). Từ xp-0.17.0 P(đá chính) của cả đội được dịch
+              cùng một lượng trên thang logit cho đủ 1 + 10: người chấn thương vẫn 0%, người
+              chắc suất gần như không đổi, nhóm xoay tua nhận phần lớn suất bỏ trống. Chạy thử
+              trên dự báo đã khoá GW1–12: xếp hạng tốt hơn ở 10/12 vòng, top-10 mỗi vòng 15,0%
+              → 15,8%.
+            </p>
+            <p>
               <b>Chuyển sang dữ liệu thật:</b> tỷ lệ đá chính được làm mượt (Laplace) nên một
               trận duy nhất không tạo ra kết luận chắc nịch — đá chính vòng 1 cho ~63% chứ không
               phải 98%, ngồi ghế vòng 1 cho ~30% chứ không phải 0%. Độ tự tin chỉ tăng khi bằng

@@ -18,6 +18,32 @@ xMins     = P(start)·84' + P(sub)·20'      # ×2 nếu Double GW
 **lý do chính** (nailed / rotation / availability / congestion). Confidence:
 `High` khi mẫu lớn & ổn định, `Low` khi có cờ chấn thương hoặc mẫu nhỏ.
 
+### 1a. Bảo toàn suất đá chính (xp-0.17.0, `xmins.rebalance_team_starts`)
+
+Mỗi trận mỗi đội có **đúng 11 người đá chính, 1 thủ môn**. Công thức trên chấm
+riêng từng cầu thủ nên không biết điều đó: GW14 mùa 2026/27 tổng `P(start)` mỗi
+đội chỉ 9,85 (Sunderland 7,82), và qua GW1–12 nhóm nào cũng đá chính nhiều hơn
+mô hình nói (91% → 93%, 67% → 72%, 33% → 39%). Khi một trụ cột chấn thương, suất
+của anh ta biến mất thay vì sang người thay.
+
+```
+c_đội     : Σ_{ngoài sân} min(0.985, σ(logit P(start) + c)) = 10   (thủ môn: = 1)
+P'(start) = min(0.985, σ(logit P(start) + c))     # 0% giữ 0%
+P'(appear)= max(P(appear), P'(start))              # suất thêm lấy từ phần vào từ ghế
+```
+
+Người chấn thương vẫn 0%, người chắc suất gần như không đổi, nhóm xoay tua ở giữa
+nhận phần lớn suất bỏ trống. Vì tổng bàn thắng/kiến tạo/bonus của đội được giữ cố
+định, phút thêm của người xoay tua làm phần của trụ cột giảm nhẹ (GW14, người có
+P(start) ≥ 90%: trung vị −0,06 xP, thấp nhất −0,32 ở Sunderland/Brighton) — trước
+đó trụ cột của những đội thiếu người được thổi phồng.
+
+Chạy thử trên dự báo đóng băng GW1–12 (n = 3.763, cùng tập chấm với trang Chất
+lượng mô hình): Spearman tốt hơn ở 10/12 vòng (+0,004 TB), RMSE 2,883 → 2,874,
+top-10 mỗi vòng 15,0% → 15,8%, log-loss đá chính 0,306 → 0,298; nhóm 50–80% nói
+0,714 so với thật 0,717 (trước 0,667). Chia riêng theo tuyến (hậu vệ/tiền vệ/
+tiền đạo theo đội hình các vòng trước) không tốt hơn chia chung.
+
 ### 1b. Chế độ tiền mùa (`services/season_state.py`)
 
 Một dự báo làm trước khi bóng lăn và một dự báo làm giữa tháng 12 không phải cùng

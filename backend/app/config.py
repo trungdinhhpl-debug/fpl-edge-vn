@@ -277,7 +277,14 @@ class Settings(BaseSettings):
     #   đã đá đủ 60'). Đo GW1–12: sạch lưới 0.346 vs thật 0.446 điểm/người/trận dù
     #   λ cấp đội không lệch (1.45 vs 1.40). Thật/mới: GK 0.283/0.289, DEF 0.297/
     #   0.298, MID 0.345/0.325 (cũ ~0.25 cả ba). Xem xpoints.CS_LAMBDA_SHAPE.
-    model_version: str = "xp-0.16.0"
+    # 0.17.0 (2026-12-03): bảo toàn suất đá chính — P(đá chính) của mỗi đội được
+    #   chia lại (cộng một hằng số trên logit) cho đúng 1 thủ môn + 10 cầu thủ
+    #   ngoài sân mỗi trận. Trước đó chấm riêng từng người: GW14 tổng mỗi đội chỉ
+    #   9.85 (Sunderland 7.82), suất của người chấn thương biến mất. Chạy thử trên
+    #   dự báo đóng băng GW1–12 (n=3.763): Spearman tốt hơn 10/12 vòng (+0.004),
+    #   RMSE 2.883 -> 2.874, top-10 15.0% -> 15.8%, log-loss đá chính 0.306 ->
+    #   0.298. Xem xmins.rebalance_team_starts.
+    model_version: str = "xp-0.17.0"
 
     @property
     def cors_list(self) -> list[str]:

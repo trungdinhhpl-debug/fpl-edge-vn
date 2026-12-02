@@ -27,7 +27,12 @@ from app.engine import goal_adjust as goal_adj_mod
 from app.engine import opponent_profile as opp_mod
 from app.engine import penalties as pen_mod
 from app.engine import roles as roles_mod
-from app.engine.xmins import estimate_minutes
+from app.engine.xmins import (
+    TEAM_START_SLOTS,
+    MinutesEstimate,
+    estimate_minutes,
+    rebalance_team_starts,
+)
 from app.engine.xpoints import _poisson_at_least_one, expected_points
 from app.models import (
     ExpectedMinutes,
@@ -387,8 +392,8 @@ def build_projections(
 
     n_written = 0
 
-    def _minutes_estimate(p, team_id: int):
-        """estimate_minutes cho một cầu thủ ở một trận (thuần, không phụ thuộc vòng)."""
+    def _raw_minutes_estimate(p, team_id: int):
+        """estimate_minutes cho một cầu thủ ở một trận, chấm RIÊNG từng người."""
         return estimate_minutes(
             element_type=p.element_type,
             status=p.status,
@@ -403,6 +408,25 @@ def build_projections(
             prior_reliability=prior_rel.get(p.id, 1.0),
             prior_start_rate=prior_start.get(p.id),
         )
+
+    # Bảo toàn suất đá chính: mỗi trận đúng 1 thủ môn + 10 cầu thủ ngoài sân. Chấm
+    # riêng từng người thì suất của người chấn thương biến mất thay vì sang người
+    # thay; chia lại bằng một hằng số trên logit cho cả đội. Chạy thử trên dự báo
+    # đóng băng GW1–12 (2026/27, n=3.763): Spearman tốt hơn 10/12 vòng (+0.0045
+    # TB), RMSE 2.883 → 2.874, top-10 15.0% → 15.8%, P(đá chính) hết lệch thấp
+    # (nhóm 50–80%: nói 0.667 → 0.714, thật 0.717). Chia theo từng tuyến không hơn.
+    est_cache: dict[int, MinutesEstimate] = {}
+    for _tid, _squad in players_by_team.items():
+        est_cache.update(rebalance_team_starts(
+            {p.id: _raw_minutes_estimate(p, _tid) for p in _squad},
+            {p.id: ("GK" if p.element_type == 1 else "OUT") for p in _squad},
+            TEAM_START_SLOTS,
+        ))
+
+    def _minutes_estimate(p, team_id: int):
+        """Ước lượng phút một trận (không phụ thuộc vòng), đã bảo toàn suất đá chính."""
+        est = est_cache.get(p.id)
+        return est if est is not None else _raw_minutes_estimate(p, team_id)
 
     # ---- chấm 11m: tỷ lệ đo ở cấp GIẢI, người đá đọc từ `penalties_order` ------
     # Có số quả 11m thật (API Premier League) thì đếm thẳng. Không có thì suy từ
