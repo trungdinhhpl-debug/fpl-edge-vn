@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db
@@ -174,6 +174,15 @@ def model_oracle_diagnostics(db: Session = Depends(get_db)) -> dict:
     from app.services.oracle import diagnostics
 
     return diagnostics(db)
+
+
+@router.get("/model/oracle/luck")
+def model_oracle_luck(db: Session = Depends(get_db),
+                      last: int = Query(6, ge=1, le=38)) -> dict:
+    """Bảng may/xui: điểm thật so với điểm đáng được (tiên tri + bonus) trong `last` vòng."""
+    from app.services.oracle import luck_table
+
+    return luck_table(db, last=last)
 
 
 @router.post("/model/snapshot")

@@ -24,6 +24,7 @@ const dict: Record<string, { vi: string; en: string }> = {
   experts: { vi: "Chuyên gia", en: "Expert Consensus" },
   methodology: { vi: "Phương pháp", en: "Methodology" },
   performance: { vi: "Chất lượng mô hình", en: "Model Performance" },
+  oracle: { vi: "Siêu tiên tri", en: "Oracle" },
   // common
   deadline: { vi: "Hạn chót", en: "Deadline" },
   gameweek: { vi: "Vòng đấu", en: "Gameweek" },

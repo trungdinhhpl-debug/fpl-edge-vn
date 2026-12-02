@@ -1,0 +1,128 @@
+"""Bảng may/xui của trang Siêu tiên tri.
+
+Giữ nguyên ba điều:
+  * may/xui = điểm thật − (điểm tiên tri + bonus thật): bonus không bao giờ được
+    tính là may hay xui;
+  * phần chênh tách đúng hai nguồn — dứt điểm (tấn công) và thủng lưới (phòng
+    ngự) — và hai nguồn cộng lại bằng tổng;
+  * người đá ít bị loại, một vòng lấy số liệu hỏng không kéo sập cả bảng.
+"""
+import pytest
+from sqlalchemy import select
+
+from app.services.oracle import luck_table
+
+
+def _fx(mins, extra=None):
+    """Một trận trong `explain` của FPL; điểm ra sân tự suy từ phút."""
+    stats = [{"identifier": "minutes", "points": 2 if mins >= 60 else 1, "value": mins}]
+    stats += [{"identifier": k, "points": p, "value": 1} for k, p in (extra or {}).items()]
+    return [{"fixture": 1, "stats": stats}]
+
+
+def _el(mins, xg=0.0, xa=0.0, xgc=0.0, goals=0, assists=0, extra=None, total=None):
+    explain = _fx(mins, extra)
+    stats = {"minutes": mins, "expected_goals": f"{xg:.2f}",
+             "expected_assists": f"{xa:.2f}", "expected_goals_conceded": f"{xgc:.2f}",
+             "goals_scored": goals, "assists": assists}
+    stats["total_points"] = total if total is not None else sum(
+        s["points"] for s in explain[0]["stats"]
+    )
+    return {"stats": stats, "explain": explain}
+
+
+def test_luck_table_signs_split_and_filters(db):
+    from app.models import Gameweek, Player
+
+    try:
+        for g in db.scalars(select(Gameweek)).all():
+            g.finished = False
+        gw1, gw2, gw3 = (db.get(Gameweek, i) for i in (1, 2, 3))
+        assert None not in (gw1, gw2, gw3), "seed demo phải có vòng 1–3"
+        for g in (gw1, gw2, gw3):
+            g.finished, g.data_checked = True, True
+        db.flush()       # phiên test tắt autoflush
+
+        fwds = db.scalars(select(Player).where(Player.element_type == 4).limit(3)).all()
+        defs = db.scalars(select(Player).where(Player.element_type == 2).limit(1)).all()
+        assert len(fwds) == 3 and len(defs) == 1
+        unlucky, lucky, cameo = fwds
+        defender = defs[0]
+
+        def week():
+            return {
+                # xG 1.0 mỗi trận, không ghi bàn: xui ~4 điểm/trận
+                unlucky.id: _el(90, xg=1.0),
+                # xG 0.1, ghi 1 bàn + 3 bonus: may ~3.6 điểm/trận, bonus KHÔNG tính
+                lucky.id: _el(90, xg=0.1, goals=1,
+                              extra={"goals_scored": 4, "bonus": 3}),
+                # đá 20 phút mỗi vòng: dưới ngưỡng 60 phút/vòng → bị loại
+                cameo.id: _el(20, xg=0.9),
+                # hậu vệ: đội đối phương tạo 2.0 xG mà vẫn sạch lưới → may phòng ngự
+                defender.id: _el(90, xgc=2.0, extra={"clean_sheets": 4}),
+            }
+
+        def fake_live(gw, cacheable):
+            if gw == 3:
+                raise RuntimeError("FPL 503")
+            return week()
+
+        out = luck_table(db, last=3, live=fake_live)
+        assert out["gameweeks"] == [1, 2]
+        assert out["gameweeks_failed"] == [3]
+        assert out["min_minutes"] == 120
+
+        rows = {r["id"]: r for r in out["players"]}
+        assert cameo.id not in rows
+        assert set(rows) == {unlucky.id, lucky.id, defender.id}
+
+        u = rows[unlucky.id]
+        assert u["luck"] == pytest.approx(-8.0, abs=0.05)
+        assert u["attack_luck"] == pytest.approx(-8.0, abs=0.05)
+        assert u["defence_luck"] == 0
+        assert u["goals"] == 0 and u["xg"] == pytest.approx(2.0)
+
+        lk = rows[lucky.id]
+        assert lk["bonus"] == 6
+        # thật = 2×(2 + 4 + 3) = 18; đáng được = 2×(2 + 0.4) + 6 bonus = 10.8
+        assert lk["actual"] == 18
+        assert lk["deserved"] == pytest.approx(10.8, abs=0.05)
+        assert lk["luck"] == pytest.approx(7.2, abs=0.05)
+
+        d = rows[defender.id]
+        assert d["defence_luck"] > 0 and d["attack_luck"] == 0
+        assert d["luck"] == pytest.approx(d["defence_luck"], abs=0.05)
+
+        # sắp xếp: xui nhất đứng đầu
+        assert out["players"][0]["id"] == unlucky.id
+        lucks = [r["luck"] for r in out["players"]]
+        assert lucks == sorted(lucks)
+
+        # tổng hai nguồn bằng phần chênh (không có khoản thứ ba lọt vào)
+        for r in out["players"]:
+            assert r["attack_luck"] + r["defence_luck"] == pytest.approx(r["luck"], abs=0.11)
+    finally:
+        db.rollback()
+
+
+def test_luck_table_window_takes_latest_finished(db):
+    from app.models import Gameweek
+
+    try:
+        for g in db.scalars(select(Gameweek)).all():
+            g.finished = False
+        for i in (1, 2, 3):
+            db.get(Gameweek, i).finished = True
+        db.flush()
+        seen = []
+
+        def fake_live(gw, cacheable):
+            seen.append(gw)
+            return {}
+
+        out = luck_table(db, last=2, live=fake_live)
+        assert sorted(seen) == [2, 3]
+        assert out["gameweeks"] == [2, 3]
+        assert out["players"] == []
+    finally:
+        db.rollback()

@@ -5,7 +5,7 @@ import { useState } from "react";
 import {
   LayoutDashboard, Users, CalendarRange, CalendarCheck2, Crown, Search, Zap,
   Newspaper, MessageSquareQuote, BookOpen, Shield, Menu, X, Globe, Gauge,
-  Hammer, Trophy,
+  Hammer, Trophy, Telescope,
 } from "lucide-react";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { useT } from "@/lib/i18n";
@@ -26,6 +26,7 @@ const items = [
   { href: "/experts", key: "experts", icon: MessageSquareQuote },
   { href: "/methodology", key: "methodology", icon: BookOpen },
   { href: "/performance", key: "performance", icon: Gauge },
+  { href: "/oracle", key: "oracle", icon: Telescope },
 ];
 
 export function Nav() {

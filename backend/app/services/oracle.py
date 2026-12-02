@@ -768,3 +768,133 @@ def diagnostics(db: Session,
         "goal_odds": goal_odds,
         "bias": bias,
     }
+
+
+# ---------------------------------------------------------------- may / xui ----
+# Khoản điểm thật nơi may rủi sống. Mọi khoản khác (ra sân, thẻ, cứu thua, DefCon)
+# siêu tiên tri lấy nguyên số thật, nên hai vế bằng nhau và không góp vào may/xui.
+_ATTACK_IDS = ("goals_scored", "assists", "penalties_missed")
+_DEFENCE_IDS = ("clean_sheets", "goals_conceded")
+LUCK_MIN_MINUTES_PER_GW = 60.0
+
+
+def _points_by_identifier(explain: list[dict]) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for fx in explain or []:
+        for s in fx.get("stats", []):
+            ident = s.get("identifier")
+            if ident:
+                out[ident] = out.get(ident, 0.0) + float(s.get("points") or 0)
+    return out
+
+
+def luck_table(db: Session, last: int = 6,
+               min_minutes_per_gw: float = LUCK_MIN_MINUTES_PER_GW,
+               live: Callable[[int, bool], dict[int, dict]] | None = None) -> dict:
+    """Ai may, ai xui trong `last` vòng đã đá xong gần nhất.
+
+    điểm đáng được = điểm tiên tri + bonus thật; may/xui = điểm thật − điểm đáng được.
+    Bonus để nguyên số thật ở cả hai vế (tiên tri không chấm bonus), nên phần chênh
+    chỉ còn hai nguồn, trả về riêng từng nguồn:
+      * tấn công: bàn/kiến tạo thật (cả 11m hỏng) so với xG/xA cầu thủ tạo ra;
+      * phòng ngự: sạch lưới/bàn thua thật so với xG đối thủ tạo ra lúc cầu thủ
+        còn trên sân.
+    Chỉ tính cầu thủ đá trung bình ≥ `min_minutes_per_gw` phút mỗi vòng trong cửa
+    sổ — người đá ít thì vài pha may là đủ đứng đầu bảng.
+    """
+    from app import scoring
+    from app.models import Team
+    from app.services.common import planning_start_gw, projections_for_gw
+
+    live = live or fetch_live
+    last = max(1, min(int(last), 38))
+    finished = db.scalars(
+        select(Gameweek).where(Gameweek.finished.is_(True))
+        .order_by(Gameweek.id.desc()).limit(last)
+    ).all()
+
+    players = {p.id: p for p in db.scalars(select(Player)).all()}
+    teams = dict(db.execute(select(Team.id, Team.short_name)).all())
+
+    agg: dict[int, dict] = {}
+    ok: list[int] = []
+    failed: list[int] = []
+    for g in sorted(finished, key=lambda x: x.id):
+        try:
+            data = live(g.id, bool(g.data_checked))
+        except Exception as exc:          # một vòng hỏng không kéo sập cả bảng
+            log.warning("Không lấy được /event/%s/live/: %s", g.id, exc)
+            failed.append(g.id)
+            continue
+        ok.append(g.id)
+        for pid, el in data.items():
+            stats, explain = el.get("stats") or {}, el.get("explain") or []
+            mins = int(stats.get("minutes") or 0)
+            p = players.get(pid)
+            if mins <= 0 or p is None:
+                continue
+            op = oracle_points(stats, explain, p.element_type)
+            pts = _points_by_identifier(explain)
+            a = agg.setdefault(pid, {
+                "minutes": 0, "games": 0, "actual": 0.0, "bonus": 0.0, "oracle": 0.0,
+                "attack_luck": 0.0, "defence_luck": 0.0,
+                "goals": 0, "assists": 0, "xg": 0.0, "xa": 0.0,
+            })
+            a["minutes"] += mins
+            a["games"] += 1
+            a["actual"] += float(stats.get("total_points") or 0)
+            a["bonus"] += pts.get("bonus", 0.0)
+            a["oracle"] += op["total"]
+            a["attack_luck"] += (sum(pts.get(i, 0.0) for i in _ATTACK_IDS)
+                                 - op["goals"] - op["assists"])
+            a["defence_luck"] += (sum(pts.get(i, 0.0) for i in _DEFENCE_IDS)
+                                  - op["clean_sheet"] - op["conceded"])
+            a["goals"] += int(stats.get("goals_scored") or 0)
+            a["assists"] += int(stats.get("assists") or 0)
+            a["xg"] += float(stats.get("expected_goals") or 0)
+            a["xa"] += float(stats.get("expected_assists") or 0)
+
+    min_minutes = round(min_minutes_per_gw * len(ok))
+    next_gw = planning_start_gw(db)
+    next_xp = {pid: pp.xp for pid, pp in projections_for_gw(db, next_gw).items()}
+
+    rows = []
+    for pid, a in agg.items():
+        if a["minutes"] < max(1, min_minutes):
+            continue
+        p = players[pid]
+        deserved = a["oracle"] + a["bonus"]
+        rows.append({
+            "id": pid,
+            "name": p.web_name,
+            "team": teams.get(p.team_id, "?"),
+            "position": POSITION_LABEL.get(p.element_type, "?"),
+            "price": round((p.now_cost or 0) / 10, 1),
+            "ownership": round(float(p.selected_by_percent or 0), 1),
+            "status": p.status,
+            "chance_next": p.chance_of_playing_next_round,
+            "minutes": a["minutes"],
+            "games": a["games"],
+            "actual": round(a["actual"]),
+            "bonus": round(a["bonus"]),
+            "deserved": round(deserved, 1),
+            "luck": round(a["actual"] - deserved, 1),
+            "attack_luck": round(a["attack_luck"], 1),
+            "defence_luck": round(a["defence_luck"], 1),
+            "goals": a["goals"],
+            "xg": round(a["xg"], 2),
+            "assists": a["assists"],
+            "xa": round(a["xa"], 2),
+            "next_xp": None if pid not in next_xp else round(next_xp[pid], 2),
+        })
+    rows.sort(key=lambda r: (r["luck"], -r["deserved"]))
+
+    return {
+        "season": scoring.SEASON,
+        "window": last,
+        "gameweeks": ok,
+        "gameweeks_failed": failed,
+        "min_minutes": min_minutes,
+        "next_gameweek": next_gw,
+        "players": rows,
+    }
