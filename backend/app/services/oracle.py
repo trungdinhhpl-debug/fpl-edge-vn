@@ -855,6 +855,10 @@ def luck_table(db: Session, last: int = 6,
             a["xa"] += float(stats.get("expected_assists") or 0)
 
     min_minutes = round(min_minutes_per_gw * len(ok))
+    # Vòng đang đá dở (FPL chưa chốt): chưa vào bảng, nhưng trang cần biết để
+    # nói rõ "vòng gần nhất" là vòng nào.
+    current = db.scalars(select(Gameweek).where(Gameweek.is_current.is_(True))).first()
+    in_progress = current.id if current is not None and not current.finished else None
     next_gw = planning_start_gw(db)
     next_xp = {pid: pp.xp for pid, pp in projections_for_gw(db, next_gw).items()}
 
@@ -896,5 +900,6 @@ def luck_table(db: Session, last: int = 6,
         "gameweeks_failed": failed,
         "min_minutes": min_minutes,
         "next_gameweek": next_gw,
+        "in_progress_gameweek": in_progress,
         "players": rows,
     }

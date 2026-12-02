@@ -110,9 +110,10 @@ def test_luck_table_window_takes_latest_finished(db):
 
     try:
         for g in db.scalars(select(Gameweek)).all():
-            g.finished = False
+            g.finished, g.is_current = False, False
         for i in (1, 2, 3):
             db.get(Gameweek, i).finished = True
+        db.get(Gameweek, 4).is_current = True      # vòng 4 đang đá dở
         db.flush()
         seen = []
 
@@ -124,5 +125,12 @@ def test_luck_table_window_takes_latest_finished(db):
         assert sorted(seen) == [2, 3]
         assert out["gameweeks"] == [2, 3]
         assert out["players"] == []
+        assert out["in_progress_gameweek"] == 4
+
+        db.get(Gameweek, 4).finished = True       # FPL chốt xong vòng 4
+        db.flush()
+        out = luck_table(db, last=1, live=fake_live)
+        assert out["gameweeks"] == [4]
+        assert out["in_progress_gameweek"] is None
     finally:
         db.rollback()

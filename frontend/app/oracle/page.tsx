@@ -30,7 +30,7 @@ const VIZ_CSS = `
 const UNLUCKY = "var(--s1)";
 const LUCKY = "var(--s2)";
 
-const WINDOWS = [4, 6, 10];
+const WINDOWS = [1, 4, 6, 10];
 const POSITIONS = ["ALL", "GK", "DEF", "MID", "FWD"] as const;
 const SORTS = [
   { key: "luck", label: "Tổng" },
@@ -187,6 +187,22 @@ function LuckSection() {
             thiếu số liệu vòng {data.gameweeks_failed.join(", ")}
           </Badge>
         )}
+        {data && (data.in_progress_gameweek || last === 1) && (
+          <p className="rounded-md bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+            {data.in_progress_gameweek && (
+              <>
+                Vòng {data.in_progress_gameweek} đang đá dở nên chưa vào bảng — sẽ tự có
+                khi FPL chốt điểm cả vòng.{" "}
+              </>
+            )}
+            {last === 1 && (
+              <>
+                Một vòng chỉ là một trận: dùng để hiểu vì sao điểm vòng vừa rồi cao hay
+                thấp, chưa đủ để quyết định mua bán.
+              </>
+            )}
+          </p>
+        )}
 
         {data && (
           query ? (
@@ -202,12 +218,16 @@ function LuckSection() {
               <div className="grid gap-6 lg:grid-cols-2">
                 <LuckList
                   title="Xui nhất — điểm thấp hơn cơ hội"
-                  note="Đáng giữ, đáng cân nhắc mua — nếu vẫn đá chính và lịch không quá khó."
+                  note={last === 1
+                    ? "Có cơ hội tốt mà điểm thấp ở vòng này."
+                    : "Đáng giữ, đáng cân nhắc mua — nếu vẫn đá chính và lịch không quá khó."}
                   rows={unlucky} by={by} maxAbs={maxAbs} nextGw={data.next_gameweek}
                 />
                 <LuckList
                   title="May nhất — điểm cao hơn cơ hội"
-                  note="Đừng đuổi theo chuỗi điểm này; nó thường không kéo dài."
+                  note={last === 1
+                    ? "Điểm vòng này cao hơn cơ hội tạo ra."
+                    : "Đừng đuổi theo chuỗi điểm này; nó thường không kéo dài."}
                   rows={lucky} by={by} maxAbs={maxAbs} nextGw={data.next_gameweek}
                 />
               </div>
