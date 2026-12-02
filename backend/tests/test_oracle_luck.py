@@ -134,3 +134,33 @@ def test_luck_table_window_takes_latest_finished(db):
         assert out["in_progress_gameweek"] is None
     finally:
         db.rollback()
+
+
+def test_snapshot_rows_only_finished_gameweeks(db):
+    from app import scoring
+    from app.models import Gameweek, Player, ProjectionSnapshot
+    from app.services.oracle import SNAPSHOT_FIELDS, snapshot_rows
+
+    try:
+        db.query(ProjectionSnapshot).delete()
+        for g in db.scalars(select(Gameweek)).all():
+            g.finished = False
+        db.get(Gameweek, 1).finished = True
+        p = db.scalars(select(Player).limit(1)).one()
+        for gw in (1, 2):                       # vòng 2 chưa đá xong -> không xuất
+            db.add(ProjectionSnapshot(
+                season=scoring.SEASON, gameweek=gw, player_id=p.id, xp=3.21,
+                p_start=0.876, xmins=74.5, model_version="xp-test", is_locked=True,
+                actual_points=6, actual_minutes=90, actual_started=True,
+            ))
+        db.flush()
+
+        out = snapshot_rows(db)
+        assert out["gameweeks"] == [1]
+        assert out["fields"] == list(SNAPSHOT_FIELDS)
+        (row,) = out["rows"]
+        rec = dict(zip(out["fields"], row))
+        assert rec["player_id"] == p.id and rec["team_id"] == p.team_id
+        assert rec["p_start"] == 0.876 and rec["actual_started"] is True
+    finally:
+        db.rollback()

@@ -903,3 +903,60 @@ def luck_table(db: Session, last: int = 6,
         "in_progress_gameweek": in_progress,
         "players": rows,
     }
+
+
+# ------------------------------------------------------- xuất dòng đã khoá ----
+SNAPSHOT_FIELDS = (
+    "gameweek", "player_id", "team_id", "element_type", "model_version",
+    "p_start", "xmins", "xp", "p_haul", "baseline_market_xp",
+    "actual_points", "actual_minutes", "actual_started",
+)
+
+
+def snapshot_rows(db: Session) -> dict:
+    """Mọi dự báo đã đóng băng của các vòng đã đá xong trong mùa, dạng bảng gọn.
+
+    Để chạy thử một thay đổi engine trên đúng thứ mô hình đã nói TRƯỚC deadline
+    (vd. chia lại P(đá chính) theo đội) mà không cần quyền đọc DB production.
+    Chỉ đọc; không có gì ở đây không hiện sẵn trên trang dưới dạng khác.
+    `team_id` là CLB hiện tại của cầu thủ — người đổi CLB giữa mùa sẽ lệch đội
+    ở những vòng trước khi chuyển.
+    """
+    from app import scoring
+
+    season = scoring.SEASON
+    finished = [
+        g for (g,) in db.execute(
+            select(Gameweek.id).where(Gameweek.finished.is_(True))
+        ).all()
+    ]
+    players = {
+        pid: (team, pos) for pid, team, pos in db.execute(
+            select(Player.id, Player.team_id, Player.element_type)
+        ).all()
+    }
+    snaps = db.scalars(
+        select(ProjectionSnapshot).where(
+            ProjectionSnapshot.season == season,
+            ProjectionSnapshot.gameweek.in_(finished or [-1]),
+        ).order_by(ProjectionSnapshot.gameweek, ProjectionSnapshot.player_id)
+    ).all()
+
+    def f(x, nd=4):
+        return None if x is None else round(float(x), nd)
+
+    rows = []
+    for s in snaps:
+        team, pos = players.get(s.player_id, (None, None))
+        rows.append([
+            s.gameweek, s.player_id, team, pos, s.model_version,
+            f(s.p_start), f(s.xmins, 2), f(s.xp), f(s.p_haul), f(s.baseline_market_xp),
+            s.actual_points, s.actual_minutes,
+            None if s.actual_started is None else bool(s.actual_started),
+        ])
+    return {
+        "season": season,
+        "gameweeks": sorted({r[0] for r in rows}),
+        "fields": list(SNAPSHOT_FIELDS),
+        "rows": rows,
+    }

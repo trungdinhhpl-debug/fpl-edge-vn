@@ -185,6 +185,14 @@ def model_oracle_luck(db: Session = Depends(get_db),
     return luck_table(db, last=last)
 
 
+@router.get("/model/oracle/snapshots")
+def model_oracle_snapshots(db: Session = Depends(get_db)) -> dict:
+    """Mọi dự báo đã đóng băng của các vòng đã đá xong — để chạy thử thay đổi engine."""
+    from app.services.oracle import snapshot_rows
+
+    return snapshot_rows(db)
+
+
 @router.post("/model/snapshot")
 def model_snapshot(db: Session = Depends(get_db), gameweek: int | None = None) -> dict:
     """Đóng băng dự báo của vòng sắp tới để sau này chấm được.
