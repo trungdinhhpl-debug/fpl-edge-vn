@@ -442,3 +442,175 @@ def oracle_report(db: Session,
             "ra sân được suy ngược từ xMins và P(đá chính).",
         ],
     }
+
+
+# ------------------------------------------------------------- chẩn đoán ------
+def _ols_r2(xs: list[list[float]], y: list[float]) -> float | None:
+    """R² của hồi quy tuyến tính y ~ xs (có hệ số chặn)."""
+    import numpy as np
+
+    if len(y) < MIN_SAMPLE:
+        return None
+    X = np.column_stack([np.ones(len(y))] + [np.asarray(c, dtype=float) for c in xs])
+    Y = np.asarray(y, dtype=float)
+    beta, *_ = np.linalg.lstsq(X, Y, rcond=None)
+    resid = Y - X @ beta
+    ss_tot = float(((Y - Y.mean()) ** 2).sum())
+    return None if ss_tot == 0 else 1.0 - float((resid ** 2).sum()) / ss_tot
+
+
+def diagnostics(db: Session,
+                live: Callable[[int, bool], dict[int, dict]] | None = None) -> dict:
+    """Ba phép đo để chọn cải tiến cho vòng tới — trên dự báo ĐÃ ĐÓNG BĂNG.
+
+    1. Độ tươi: bản chụp cuối cách deadline bao lâu (cron 6 tiếng → tin cuối tuần
+       có thể lọt).
+    2. Phút thi đấu: P(đá chính) đã nói gì và chuyện gì xảy ra, theo từng nhóm.
+    3. Kèo ghi bàn đã lưu TRƯỚC deadline: có chứa thông tin về cơ hội ghi bàn mà
+       xP chưa có không (R² tăng thêm khi thêm kèo vào xP để giải thích xG thật).
+    """
+    from app import scoring
+    from app.models import PlayerGoalOdds
+    from app.services.model_performance import _aware
+
+    live = live or fetch_live
+    season = scoring.SEASON
+    gws = {
+        g.id: g for g in db.scalars(
+            select(Gameweek).where(Gameweek.finished.is_(True))
+        ).all()
+    }
+    positions = dict(db.execute(select(Player.id, Player.element_type)).all())
+    snaps = db.scalars(
+        select(ProjectionSnapshot).where(
+            ProjectionSnapshot.season == season,
+            ProjectionSnapshot.gameweek.in_(list(gws) or [-1]),
+        )
+    ).all()
+    by_gw: dict[int, list[ProjectionSnapshot]] = {}
+    for s in snaps:
+        if (s.xmins or 0) >= MIN_XMINS_FOR_SCORING:
+            by_gw.setdefault(s.gameweek, []).append(s)
+
+    # ---- 1. độ tươi ----
+    freshness = []
+    for gw in sorted(by_gw):
+        caps = [_aware(s.captured_at) for s in by_gw[gw] if s.captured_at]
+        dl = _aware(gws[gw].deadline_time)
+        if not caps or dl is None:
+            continue
+        last = max(caps)
+        freshness.append({
+            "gameweek": gw,
+            "deadline": dl.isoformat(),
+            "last_capture": last.isoformat(),
+            "hours_before_deadline": round((dl - last).total_seconds() / 3600, 2),
+        })
+
+    # ---- dữ liệu chung ----
+    odds: dict[tuple[int, int], float] = {}
+    odds_rows = 0
+    for o in db.scalars(
+        select(PlayerGoalOdds).where(PlayerGoalOdds.gameweek.in_(list(gws) or [-1]))
+    ).all():
+        g = gws.get(o.gameweek)
+        dl = _aware(g.deadline_time) if g else None
+        got = _aware(o.fetched_at)
+        p = o.prob_raw
+        # chỉ giá lấy TRƯỚC deadline — giá sau đó đã biết đội hình
+        if dl is None or got is None or got >= dl or not p or p <= 0 or p >= 1:
+            continue
+        odds_rows += 1
+        key = (o.gameweek, o.player_id)
+        odds[key] = odds.get(key, 0.0) + (-math.log(1.0 - p))
+
+    rows = []
+    for gw in sorted(by_gw):
+        try:
+            data = live(gw, bool(gws[gw].data_checked))
+        except Exception as exc:
+            log.warning("Không lấy được /event/%s/live/: %s", gw, exc)
+            continue
+        for s in by_gw[gw]:
+            el = data.get(s.player_id) or {"stats": {}, "explain": []}
+            st = el["stats"]
+            pos = positions.get(s.player_id) or 3
+            op = oracle_points(st, el["explain"], pos) if el["explain"] else None
+            rows.append({
+                "gw": gw, "pos": pos, "xp": float(s.xp or 0), "p_start": float(s.p_start or 0),
+                "xmins": float(s.xmins or 0),
+                "minutes": int(st.get("minutes") or 0),
+                "started": int(st.get("starts") or 0) > 0,
+                "actual": float(st.get("total_points") or 0),
+                "xg": float(st.get("expected_goals") or 0),
+                "xa": float(st.get("expected_assists") or 0),
+                "goals": int(st.get("goals_scored") or 0),
+                "attack": (op["goals"] + op["assists"]) if op else 0.0,
+                "mkt": odds.get((gw, s.player_id)),
+            })
+
+    # ---- 2. phút thi đấu theo nhóm P(đá chính) ----
+    sse_total = sum((r["xp"] - r["actual"]) ** 2 for r in rows) or 1.0
+    buckets = []
+    for lo, hi, label in ((0.8, 1.01, "≥ 80%"), (0.5, 0.8, "50–80%"),
+                          (0.2, 0.5, "20–50%"), (0.0, 0.2, "< 20%")):
+        g = [r for r in rows if lo <= r["p_start"] < hi]
+        if not g:
+            continue
+        buckets.append({
+            "bucket": label,
+            "n": len(g),
+            "said_start": round(statistics.fmean(r["p_start"] for r in g), 3),
+            "did_start": round(sum(r["started"] for r in g) / len(g), 3),
+            "did_not_play": round(sum(r["minutes"] == 0 for r in g) / len(g), 3),
+            "mean_xp": round(statistics.fmean(r["xp"] for r in g), 2),
+            "mean_actual": round(statistics.fmean(r["actual"] for r in g), 2),
+            "share_of_squared_error": round(
+                sum((r["xp"] - r["actual"]) ** 2 for r in g) / sse_total, 3
+            ),
+        })
+    dnp = [r for r in rows if r["minutes"] == 0]
+    minutes_summary = {
+        "rows": len(rows),
+        "did_not_play": len(dnp),
+        "did_not_play_share_of_squared_error": round(
+            sum((r["xp"] - r["actual"]) ** 2 for r in dnp) / sse_total, 3
+        ),
+        "mean_xp_of_did_not_play": round(statistics.fmean(r["xp"] for r in dnp), 2) if dnp else None,
+    }
+
+    # ---- 3. kèo ghi bàn ----
+    def odds_block(sub: list[dict], label: str) -> dict:
+        s = [r for r in sub if r["mkt"] is not None]
+        out = {"group": label, "n": len(s)}
+        if len(s) < MIN_SAMPLE:
+            return out
+        xp = [r["xp"] for r in s]
+        mk = [r["mkt"] for r in s]
+        for tgt in ("xg", "attack", "goals", "actual"):
+            y = [r[tgt] for r in s]
+            r2_xp = _ols_r2([xp], y)
+            r2_both = _ols_r2([xp, mk], y)
+            out[tgt] = {
+                "spearman_xp": _r(spearman(xp, y)),
+                "spearman_market": _r(spearman(mk, y)),
+                "r2_xp": _r(r2_xp),
+                "r2_xp_plus_market": _r(r2_both),
+                "r2_gain": _r(None if r2_xp is None or r2_both is None else r2_both - r2_xp),
+            }
+        return out
+
+    goal_odds = {
+        "rows_before_deadline": odds_rows,
+        "gameweeks_with_odds": sorted({r["gw"] for r in rows if r["mkt"] is not None}),
+        "all": odds_block(rows, "Mọi vị trí"),
+        "mid_fwd": odds_block([r for r in rows if r["pos"] in (3, 4)], "Tiền vệ + tiền đạo"),
+        "played_only": odds_block([r for r in rows if r["minutes"] > 0], "Chỉ người có ra sân"),
+    }
+
+    return {
+        "season": season,
+        "freshness": freshness,
+        "minutes": {"summary": minutes_summary, "by_p_start": buckets},
+        "goal_odds": goal_odds,
+    }

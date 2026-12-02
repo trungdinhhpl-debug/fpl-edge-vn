@@ -125,6 +125,49 @@ def test_constant_form_is_not_scored():
     assert _score(rows, "model")["top10_gw_mean"] is not None
 
 
+def test_diagnostics_uses_only_odds_fetched_before_deadline(db):
+    """Giá lấy sau deadline đã biết đội hình — đưa vào là so gian lận."""
+    from datetime import datetime, timedelta, timezone
+
+    from app import scoring
+    from app.models import Gameweek, Player, PlayerGoalOdds, ProjectionSnapshot
+    from app.services.oracle import diagnostics
+
+    try:
+        db.query(ProjectionSnapshot).delete()
+        db.query(PlayerGoalOdds).delete()
+        gw = db.get(Gameweek, 1)
+        gw.finished, gw.data_checked = True, True
+        dl = datetime(2026, 8, 21, 17, 30, tzinfo=timezone.utc)
+        gw.deadline_time = dl
+        players = db.scalars(select(Player).limit(40)).all()
+        live = {}
+        for i, p in enumerate(players):
+            stats = {"expected_goals": f"{0.02 * i:.2f}", "minutes": 90, "starts": 1,
+                     "total_points": 2 + i % 4}
+            live[p.id] = {"stats": stats, "explain": _explain((1, 90, None))}
+            db.add(ProjectionSnapshot(
+                season=scoring.SEASON, gameweek=1, player_id=p.id, xp=3.0,
+                xmins=85.0, p_start=0.9, model_version="t", is_locked=True,
+                captured_at=dl - timedelta(hours=5),
+            ))
+            # nửa trước deadline, nửa sau
+            fetched = dl - timedelta(hours=10) if i % 2 == 0 else dl + timedelta(hours=1)
+            db.add(PlayerGoalOdds(
+                fixture_id=1, player_id=p.id, gameweek=1, prob=0.0,
+                prob_raw=0.05 + 0.01 * i, fetched_at=fetched,
+            ))
+        db.flush()
+
+        out = diagnostics(db, live=lambda g, c: live)
+        assert out["freshness"][0]["hours_before_deadline"] == pytest.approx(5.0)
+        assert out["goal_odds"]["rows_before_deadline"] == 20
+        assert out["goal_odds"]["all"]["n"] == 20
+        assert out["minutes"]["summary"]["rows"] == 40
+    finally:
+        db.rollback()
+
+
 # ------------------------------------------------------------------ báo cáo ----
 def test_report_ladder_and_failed_gameweek(db):
     """Dữ liệu dựng sẵn: điểm thật = đúng điểm tiên tri, nên tiên tri phải đứng đầu.

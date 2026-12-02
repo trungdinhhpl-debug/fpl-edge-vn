@@ -4,8 +4,13 @@ name: Refresh FPL data
 # không cần máy cá nhân. Đổi lịch ở dòng cron bên dưới.
 on:
   schedule:
-    - cron: "0 */6 * * *"   # mỗi 6 tiếng (giờ UTC)
-  workflow_dispatch: {}      # cho phép bấm "Run workflow" thủ công
+    # Kiểm tra MỖI GIỜ, phút lẻ (phút 0 là giờ cao điểm của GitHub). Lịch cũ
+    # "0 */6" chạy trễ trung bình 3,5 giờ và có lúc bỏ lượt (đo 02/12/2026), nên
+    # lúc chốt đội dữ liệu đã cũ 1–7 giờ. Bước "Có cần đồng bộ không?" bên dưới
+    # quyết định: đồng bộ khi sắp deadline hoặc dữ liệu đã cũ > 7,5 giờ; các lượt
+    # còn lại dừng sau vài giây (repo công khai nên không tốn phút Actions).
+    - cron: "17 * * * *"
+  workflow_dispatch: {}      # cho phép bấm "Run workflow" thủ công (luôn đồng bộ)
 
 concurrency:
   group: refresh-data
@@ -18,11 +23,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Có cần đồng bộ không?
+        id: gate
+        run: python3 .github/scripts/should_sync.py
+
       - uses: actions/setup-python@v5
+        if: steps.gate.outputs.run == 'true'
         with:
           python-version: "3.12"
 
       - name: Kiểm tra secret DATABASE_URL
+        if: steps.gate.outputs.run == 'true'
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: |
@@ -33,12 +44,14 @@ jobs:
           echo "Secret DATABASE_URL OK."
 
       - name: Cài dependencies
+        if: steps.gate.outputs.run == 'true'
         working-directory: backend
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
       - name: Đồng bộ FPL (+ kèo nhà cái) -> Neon
+        if: steps.gate.outputs.run == 'true'
         working-directory: backend
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}

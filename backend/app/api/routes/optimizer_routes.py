@@ -168,6 +168,14 @@ def model_oracle(db: Session = Depends(get_db)) -> dict:
     return oracle_report(db)
 
 
+@router.get("/model/oracle/diagnostics")
+def model_oracle_diagnostics(db: Session = Depends(get_db)) -> dict:
+    """Độ tươi bản chụp, sai số phút thi đấu, và kèo ghi bàn có thêm thông tin không."""
+    from app.services.oracle import diagnostics
+
+    return diagnostics(db)
+
+
 @router.post("/model/snapshot")
 def model_snapshot(db: Session = Depends(get_db), gameweek: int | None = None) -> dict:
     """Đóng băng dự báo của vòng sắp tới để sau này chấm được.
