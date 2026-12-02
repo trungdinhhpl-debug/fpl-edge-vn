@@ -94,12 +94,33 @@ fixture_adj = clamp(λ_team_goals(fixture) / λ_team_goals(season_avg), 0.4, 1.8
 goal_EV     = xg90_shrunk · (xMins/90) · fixture_adj · pen_bump · goal_pts[pos]
 assist_EV   = xa90_shrunk · (xMins/90) · fixture_adj · 3
 appearance  = P(≥60')·2 + (P(appear) − P(≥60'))·1
-clean_sheet = e^(−λ_conceded) · P(≥60') · cs_pts[pos]
-conceded    = (λ_conceded / 2) · (−1) · P(≥60')          # GK/DEF
+clean_sheet = (k/(k + λ_conceded·e))^k · P(≥60') · cs_pts[pos]   # k=6, e = phần trận trên sân
+conceded    = −E[⌊X/2⌋] · P(≥60'),  X ~ NB(λ_conceded·e, k)     # GK/DEF
 saves_EV    = (saves90 · xMins/90 · shot_adj) / 3         # GK
 defcon_EV   = 2 · [p_start·P(X_start ≥ ngưỡng) + p_sub·P(X_sub ≥ ngưỡng)]   # âm nhị thức r=5
 bonus_EV    = chia quỹ 6 điểm trong nội bộ trận            # xem 2c
 ```
+
+**Sạch lưới và trừ điểm thủng lưới (xp-0.16.0, 02/12/2026).** Hai sửa đổi, cùng
+áp cho xP, Monte Carlo, ô lịch thi đấu và `clean_sheet_prob` hiển thị:
+
+- **λ bất định.** λ trước trận chỉ là ước lượng; vì `e^−λ` lồi nên
+  `E[e^−Λ] > e^−E[Λ]`. Coi `Λ ~ Gamma(k, λ/k)` thì số bàn thua theo âm nhị thức,
+  `P(0) = (k/(k+λ))^k`. MC rút Λ một lần cho cả đội mỗi lượt rồi Poisson(Λ).
+- **Chỉ đếm bàn thua lúc cầu thủ còn trên sân** — đúng luật FPL. Phần trận `e` =
+  phút đá chính suy từ xMins (`minutes_scenarios`), chặn 60–90, chia 90. MC rút thời
+  điểm từng bàn thua một lần cho cả đội (thủ môn và hậu vệ thấy cùng những bàn),
+  người rời sân sớm chỉ đếm bàn trước lúc ra.
+
+Vì sao: dự báo đóng băng GW1–12 cho sạch lưới **0.346** điểm/người/trận, thật
+**0.446**, trong khi λ cấp đội không lệch (240 trận-đội: λ 1.45, bàn thua thật 1.40,
+xGA thật 1.50; λ đóng băng lấy lại từ `player_projections` các vòng đã qua). Tách
+theo phút thật trên sân (cầu thủ ≥ 60'): tiền vệ rời sân phút 60–74 sạch lưới 37.9%,
+engine cũ 24.9%; thủ môn đá đủ trận 28.3% vs 25.2%. Lưới {Poisson, k = 16/10/8/6/4}
+× {cả trận, theo phút}: k = 6 + theo phút cho log-loss 0.620 → 0.606, sạch lưới
+GK/DEF/MID 0.289/0.298/0.325 (thật 0.283/0.297/0.345), điểm trừ thủng lưới hậu vệ
+−0.485 (thật −0.476; cũ −0.497). Độ dốc xGA thật theo λ mô hình là 0.75 (< 1), nên
+KHÔNG giãn λ ra hai đầu — λ của mô hình đã đủ (thậm chí hơi quá) phân tán.
 
 **Defensive Contribution là luật NGƯỠNG, không phải tỷ lệ.** Hậu vệ đạt ≥ 10 hành
 động được 2 điểm; tiền vệ và tiền đạo cần ≥ 12; thủ môn không có. Mô hình vì thế

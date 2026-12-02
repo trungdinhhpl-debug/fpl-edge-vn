@@ -272,7 +272,12 @@ class Settings(BaseSettings):
     #   DefCon mô hình 0.069 vs thật 0.212 điểm/người/trận (MID 0.022 vs 0.163).
     #   Backtest GW3–12: log-loss DEF 0.440 -> 0.311, MID 0.270 -> 0.151, tỷ lệ
     #   vượt ngưỡng DEF 6.8% -> 11.0% (thật 10.9%). Xem xpoints.DEFCON_NB_DISPERSION.
-    model_version: str = "xp-0.15.0"
+    # 0.16.0 (2026-12-02): sạch lưới & trừ điểm thủng lưới coi λ là BẤT ĐỊNH (âm
+    #   nhị thức k=6) và chỉ đếm bàn thua lúc cầu thủ CÒN TRÊN SÂN (phần trận khi
+    #   đã đá đủ 60'). Đo GW1–12: sạch lưới 0.346 vs thật 0.446 điểm/người/trận dù
+    #   λ cấp đội không lệch (1.45 vs 1.40). Thật/mới: GK 0.283/0.289, DEF 0.297/
+    #   0.298, MID 0.345/0.325 (cũ ~0.25 cả ba). Xem xpoints.CS_LAMBDA_SHAPE.
+    model_version: str = "xp-0.16.0"
 
     @property
     def cors_list(self) -> list[str]:

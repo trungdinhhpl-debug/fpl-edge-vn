@@ -260,6 +260,14 @@ export default function MethodologyPage() {
           <CardHeader><CardTitle>Monte Carlo — phân bổ bàn thắng</CardTitle></CardHeader>
           <CardContent className="space-y-2 text-sm text-muted-foreground">
             <p>Mô phỏng ở cấp <b>trận đấu của đội</b>: mỗi vòng lặp rút một lần tổng bàn thắng và tổng bàn thua, rồi mới chia cho cầu thủ — sạch lưới dùng chung cho GK + hậu vệ, bàn thắng rút từ chính tổng bàn đó.</p>
+            <p>
+              <b>Sạch lưới (từ xp-0.16.0, 02/12/2026):</b> sức tấn công của đối thủ trước trận
+              chỉ là ước lượng, nên mức bàn thua được coi là <b>bất định</b> (đuôi dày hơn
+              Poisson), và chỉ những bàn thua <b>lúc cầu thủ còn trên sân</b> mới tính — đúng
+              luật FPL, nên tiền vệ hay bị thay sau phút 60 giữ sạch lưới nhiều hơn cả đội. 12
+              vòng đầu mùa mô hình cũ cho 0,35 điểm sạch lưới mỗi người mỗi trận, thực tế 0,45,
+              dù số bàn thua kỳ vọng của từng đội không lệch (1,45 so với 1,40).
+            </p>
             <code className="block rounded bg-muted p-2 text-xs text-foreground">
               share = bàn (hoặc kiến tạo) kỳ vọng giải tích của trận / (P(ra sân) × λ) → chỉnh để trung bình MC khớp đúng kỳ vọng đó
             </code>

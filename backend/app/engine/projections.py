@@ -771,6 +771,7 @@ def build_projections(
                                 # tích, để trung bình MC khớp `bd.defcon`
                                 dc_hit_prob=bd.components["dc_hit_if_start"],
                                 dc_hit_prob_sub=bd.components["dc_hit_if_sub"],
+                                cs_exposure=bd.components["cs_exposure"],
                                 yellow90=p.yellow_cards / max(p.minutes, 1) * 90,
                                 # kỳ vọng bonus giải tích, KHÔNG cắt trần: MC quy
                                 # nó thành tần suất (chia 2) nên cắt ở đây sẽ làm

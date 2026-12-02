@@ -912,8 +912,11 @@ class TeamStrength:
     def clean_sheet_prob(
         self, team_id: int, opp_id: int, is_home: bool, fixture_id: int | None = None
     ) -> float:
+        from app.engine.xpoints import clean_sheet_probability
+
         _, lam_against = self.expected_goals(team_id, opp_id, is_home, fixture_id)
-        return math.exp(-lam_against)   # Poisson P(0 bàn thua)
+        # λ bất định -> âm nhị thức, cùng phân phối với xP (xpoints.CS_LAMBDA_SHAPE)
+        return clean_sheet_probability(lam_against)
 
     def season_avg_gf(self, team_id: int) -> float:
         t = self._rates.get(team_id)

@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from app.engine.xpoints import CS_LAMBDA_SHAPE
 from app.scoring import RULES
 
 
@@ -39,6 +40,9 @@ class MCPlayer:
     # P(vượt ngưỡng DefCon) nếu vào sân từ ghế (~20 phút). Nhỏ nhưng có, và đường
     # giải tích đã tính nó — thiếu thì MC thấp hơn xP ở người hay vào thay.
     dc_hit_prob_sub: float = 0.0
+    # Phần trận ở trên sân khi đã đá đủ 60' (xpoints.cs_exposure). Sạch lưới và
+    # trừ điểm thủng lưới chỉ đếm bàn thua lúc cầu thủ CÒN trên sân.
+    cs_exposure: float = 1.0
 
 
 # --------------------------------------------------------- xoay tua DGW -----
@@ -276,9 +280,21 @@ def simulate_fixture(
         lam_goals = max(lam_for, sum(p.exp_goals for p in players))
     lam_goals = max(lam_goals, 0.01)
     team_goals = rng.poisson(lam_goals, n)
-    team_conceded = rng.poisson(max(lam_conceded, 0.01), n)
-    clean_sheet = team_conceded == 0
-    conceded_penalty = -(team_conceded // 2)
+    # λ thủng lưới BẤT ĐỊNH: rút Λ ~ Gamma(k, λ/k) một lần cho cả đội mỗi lượt mô
+    # phỏng, rồi Poisson(Λ) — tức âm nhị thức, khớp xpoints.clean_sheet_probability.
+    lam_c = max(lam_conceded, 0.01)
+    team_conceded = rng.poisson(rng.gamma(CS_LAMBDA_SHAPE, lam_c / CS_LAMBDA_SHAPE, n))
+    # Thời điểm từng bàn thua (đều trên 0–90'), rút MỘT lần cho cả đội để thủ môn
+    # và hậu vệ cùng thấy đúng những bàn đó; ai rời sân sớm chỉ đếm bàn trước lúc ra.
+    max_conceded = int(team_conceded.max()) if n else 0
+    if max_conceded > 0:
+        concede_minute = rng.random((n, max_conceded)) * 90.0
+        concede_real = np.arange(max_conceded)[None, :] < team_conceded[:, None]
+
+    def conceded_while_on(exposure: float) -> np.ndarray:
+        if exposure >= 1.0 or max_conceded == 0:
+            return team_conceded
+        return ((concede_minute < 90.0 * exposure) & concede_real).sum(axis=1)
 
     # ---- who is on the pitch, drawn once and reused by every stage ----
     started_by: dict[int, np.ndarray] = {}
@@ -385,7 +401,9 @@ def simulate_fixture(
         pts += assist_pts
         comp["assists"] = float(np.mean(assist_pts))
 
-        # clean sheet (needs a start ~ 60'+)
+        # clean sheet (cần 60'+ và không thủng lưới lúc còn trên sân)
+        conceded_on = conceded_while_on(p.cs_exposure)
+        clean_sheet = conceded_on == 0
         cs_pts = RULES.clean_sheet_points.get(p.element_type, 0)
         comp["clean_sheet"] = 0.0
         if cs_pts:
@@ -396,7 +414,7 @@ def simulate_fixture(
         # conceded penalty (GK/DEF, needs 60'+)
         comp["conceded"] = 0.0
         if p.element_type in RULES.conceded_penalty_positions:
-            conc = np.where(got60, conceded_penalty, 0)
+            conc = np.where(got60, -(conceded_on // 2), 0)
             pts += conc
             comp["conceded"] = float(np.mean(conc))
 

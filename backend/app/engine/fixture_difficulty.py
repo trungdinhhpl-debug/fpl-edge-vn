@@ -30,11 +30,14 @@ chính chắc suất) được đưa qua đúng mô hình xP đang dùng cho c�
 """
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, field
 
 from app.engine.team_strength import TeamStrength
-from app.engine.xpoints import _expected_floor_div, expected_points
+from app.engine.xpoints import (
+    clean_sheet_probability,
+    expected_conceded_pairs,
+    expected_points,
+)
 from app.scoring import RULES
 
 # Suy giảm theo thời gian ở BƯỚC 5. Nửa chu kỳ 4 vòng: vòng kế cận nặng gấp đôi
@@ -281,8 +284,9 @@ def defence_value(lam_against: float) -> float:
     một bàn không mất điểm nào, và `λ/2` sẽ phạt oan đúng những trận sát nút.
     """
     cs_points = RULES.clean_sheet_points.get(2, 4)
-    cs_prob = math.exp(-max(lam_against, 0.0))
-    deduction = _expected_floor_div(lam_against, 2) * RULES.points_per_two_conceded
+    # cùng phân phối bàn thua (λ bất định) với xP — xem xpoints.CS_LAMBDA_SHAPE
+    cs_prob = clean_sheet_probability(lam_against)
+    deduction = expected_conceded_pairs(lam_against) * RULES.points_per_two_conceded
     return cs_points * cs_prob + deduction
 
 
@@ -341,7 +345,7 @@ def rate_fixture(
         fixture_id=fixture_id,
         proj_goals_for=round(lam_for, 3),
         proj_goals_against=round(lam_against, 3),
-        clean_sheet_prob=round(math.exp(-lam_against), 4),
+        clean_sheet_prob=round(clean_sheet_probability(lam_against), 4),
         defence_value=round(defence_value(lam_against), 4),
         role_points={
             pos: round(

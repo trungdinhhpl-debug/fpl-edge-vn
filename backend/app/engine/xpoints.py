@@ -148,7 +148,55 @@ def _nb_ge_k(mu: float, k: int, r: float = DEFCON_NB_DISPERSION) -> float:
     return max(0.0, min(1.0, 1.0 - cdf))
 
 
-def defcon_scenarios(xmins: float, p_start: float, p_appear: float) -> tuple[float, float, float]:
+# ---- Sạch lưới / thủng lưới: λ BẤT ĐỊNH và chỉ tính lúc cầu thủ CÒN TRÊN SÂN ----
+# Đo 02/12/2026 (xp-0.15.0): sạch lưới mô hình 0.346 vs thật 0.446 điểm/người/trận,
+# trong khi λ thủng lưới cấp đội KHÔNG lệch (1.45 vs 1.40 bàn, 1.50 xGA; 240 trận-
+# đội GW1–12, λ đóng băng lấy lại từ `player_projections`). Hai nguyên nhân:
+#
+#   1. λ trước trận chỉ là ước lượng; P(0 bàn) = E[e^−Λ] > e^−E[Λ] (lồi). Coi
+#      Λ ~ Gamma(k, λ/k) thì số bàn thua ~ âm nhị thức: P(0) = (k/(k+λ))^k.
+#      Thủ môn đá đủ trận: thật 28.3%, Poisson 25.2%, k=6 cho 28.9%.
+#   2. FPL chỉ tính bàn thua KHI CẦU THỦ CÒN TRÊN SÂN. Tiền vệ rời sân phút 60–74
+#      sạch lưới 37.9%, engine cũ cho 24.9% (như đá đủ 90'). Tỉa bàn thua theo
+#      phần trận ở trên sân (tỉa âm nhị thức vẫn là âm nhị thức, cùng k).
+#
+# Lưới {Poisson, k=16/10/8/6/4} × {cả trận, theo phút}: k=6 + theo phút cho log-loss
+# 0.6199 -> 0.6055, sạch lưới GK/DEF/MID 0.289/0.298/0.325 (thật 0.283/0.297/0.345),
+# điểm trừ thủng lưới DEF −0.485 (thật −0.476; cũ −0.497).
+CS_LAMBDA_SHAPE = 6.0
+
+
+def clean_sheet_probability(lam_conceded: float, exposure: float = 1.0,
+                            k: float = CS_LAMBDA_SHAPE) -> float:
+    """P(không thủng lưới trong phần trận `exposure` ∈ (0, 1]), λ bất định."""
+    mu = max(lam_conceded, 0.0) * max(0.0, min(1.0, exposure))
+    return (k / (k + mu)) ** k
+
+
+def expected_conceded_pairs(lam_conceded: float, exposure: float = 1.0,
+                            k: float = CS_LAMBDA_SHAPE, step: int = 2) -> float:
+    """E[⌊X/step⌋] với X ~ âm nhị thức(λ·exposure, k) — số lần bị trừ điểm."""
+    mu = max(lam_conceded, 0.0) * max(0.0, min(1.0, exposure))
+    if mu <= 0:
+        return 0.0
+    total = 0.0
+    for j in range(1, 60):
+        p = _nb_ge_k(mu, j * step, k)
+        total += p
+        if p < 1e-9:
+            break
+    return total
+
+
+def cs_exposure(xmins: float, p_start: float, p_appear: float) -> float:
+    """Phần trận cầu thủ ở trên sân, BIẾT là đã đá đủ 60 phút (đá chính)."""
+    if p_start <= 1e-6:
+        return 1.0
+    m_start, _, _ = minutes_scenarios(xmins, p_start, p_appear)
+    return max(60.0, min(90.0, m_start)) / 90.0
+
+
+def minutes_scenarios(xmins: float, p_start: float, p_appear: float) -> tuple[float, float, float]:
     """(phút nếu đá chính, phút nếu vào thay, P(vào thay)) khớp đúng `xmins`.
 
     xMins = p_start·m_start + p_sub·m_sub. Người vào thay đá ~20 phút; phần còn
@@ -161,6 +209,10 @@ def defcon_scenarios(xmins: float, p_start: float, p_appear: float) -> tuple[flo
     m_sub = DEFCON_SUB_MINUTES
     m_start = (xmins - p_sub * m_sub) / p_start
     return max(30.0, min(95.0, m_start)), m_sub, p_sub
+
+
+# tên cũ (xp-0.15.0), giữ cho mã gọi sẵn có
+defcon_scenarios = minutes_scenarios
 
 
 def _defcon_fixture_adj(lam_conceded: float) -> float:
@@ -390,8 +442,12 @@ def expected_points(
         0.0, p_appear - p_60_plus
     ) * rules.points_play_under_60
 
-    # clean sheet — needs 60'+, prob = Poisson(0 conceded)
-    cs_prob = math.exp(-lam_conceded)
+    # clean sheet — cần 60'+ VÀ không thủng lưới lúc còn trên sân (xem
+    # CS_LAMBDA_SHAPE). `cs_prob_team` là của cả đội, cả trận — con số hiển thị;
+    # `cs_prob` là của chính cầu thủ, dùng cho điểm và BPS.
+    exposure = cs_exposure(xmins, p_start, p_appear)
+    cs_prob_team = clean_sheet_probability(lam_conceded)
+    cs_prob = clean_sheet_probability(lam_conceded, exposure)
     cs_ev = cs_prob * p_60_plus * rules.clean_sheet_points.get(pos, 0)
 
     # saves (GK): +1 mỗi 3 lần cứu thua — theo MỐC TRỌN, không theo tỷ lệ.
@@ -406,8 +462,9 @@ def expected_points(
     # thua không mất điểm; `λ/2` thì trừ 0.5 và làm hậu vệ bị phạt oan.
     conceded_ev = 0.0
     if pos in rules.conceded_penalty_positions:
+        # cùng phân phối và cùng phần trận trên sân với sạch lưới
         conceded_ev = (
-            _expected_floor_div(lam_conceded, 2)
+            expected_conceded_pairs(lam_conceded, exposure)
             * rules.points_per_two_conceded
             * p_60_plus
         )
@@ -426,7 +483,7 @@ def expected_points(
         rate90 = dc90 * _defcon_fixture_adj(lam_conceded)
         # Đuôi tính TRONG từng kịch bản phút rồi mới cộng theo xác suất kịch bản —
         # xem DEFCON_NB_DISPERSION về vì sao không lấy phút trung bình.
-        m_start, m_sub, p_sub = defcon_scenarios(xmins, p_start, p_appear)
+        m_start, m_sub, p_sub = minutes_scenarios(xmins, p_start, p_appear)
         dc_hit_start = _nb_ge_k(rate90 * m_start / 90.0, threshold)
         dc_hit_sub = _nb_ge_k(rate90 * m_sub / 90.0, threshold)
         defcon_ev = rules.defcon_points * (p_start * dc_hit_start + p_sub * dc_hit_sub)
@@ -492,7 +549,7 @@ def expected_points(
         negative=round(negative, 3),
         goal_prob=round(_poisson_at_least_one(exp_goals), 3),
         assist_prob=round(_poisson_at_least_one(exp_assists), 3),
-        clean_sheet_prob=round(cs_prob, 3),
+        clean_sheet_prob=round(cs_prob_team, 3),
         components={
             "xg90": round(xg90, 3),
             "xa90": round(xa90, 3),
@@ -515,7 +572,10 @@ def expected_points(
             "pen_attack_ratio": round(attack_ratio, 3),
             "exp_goals": round(exp_goals, 4),
             "exp_assists": round(exp_assists, 4),
+            # của chính cầu thủ (phần trận trên sân) — vào BPS và Monte Carlo
             "cs_prob": round(cs_prob, 4),
+            "cs_prob_team": round(cs_prob_team, 4),
+            "cs_exposure": round(exposure, 4),
             "p_60_plus": round(p_60_plus, 4),
         },
     )
