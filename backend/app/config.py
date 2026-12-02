@@ -266,7 +266,13 @@ class Settings(BaseSettings):
     #   của người đá luân phiên (GW8, xP > 2.5, bàn MC/giải tích: hậu vệ 1.34, tiền
     #   vệ 1.17, tiền đạo 1.15; kiến tạo 1.24/1.15/1.08 -> cả sáu về 0.98–1.01).
     #   xP KHÔNG đổi một chữ số; ceiling, P(haul), phương sai đổi.
-    model_version: str = "xp-0.14.0"
+    # 0.15.0 (2026-12-02): DefCon tính đuôi TRONG từng kịch bản phút (đá chính /
+    #   vào thay) thay vì trên phút trung bình, phân phối âm nhị thức r=5 thay
+    #   Poisson, co tỷ lệ/90 về prior 270 phút thay 540. Dự báo đóng băng GW1–12:
+    #   DefCon mô hình 0.069 vs thật 0.212 điểm/người/trận (MID 0.022 vs 0.163).
+    #   Backtest GW3–12: log-loss DEF 0.440 -> 0.311, MID 0.270 -> 0.151, tỷ lệ
+    #   vượt ngưỡng DEF 6.8% -> 11.0% (thật 10.9%). Xem xpoints.DEFCON_NB_DISPERSION.
+    model_version: str = "xp-0.15.0"
 
     @property
     def cors_list(self) -> list[str]:

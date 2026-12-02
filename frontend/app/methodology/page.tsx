@@ -76,17 +76,20 @@ export default function MethodologyPage() {
               <b>Defensive Contribution là luật ngưỡng, không phải tỷ lệ.</b> Hậu vệ đạt{" "}
               <b>≥ 10</b> hành động (CBIT) được 2 điểm; tiền vệ và tiền đạo cần <b>≥ 12</b>{" "}
               (CBIRT); thủ môn không có. Mô hình tính <code>2 × P(số hành động ≥ ngưỡng)</code>{" "}
-              với số hành động theo Poisson — trần 2 điểm mỗi trận được thoả theo cấu tạo vì
-              xác suất không vượt 1. Rổ hành động theo vị trí do chính FPL cung cấp sẵn trong
-              trường <code>defensive_contribution</code>, đã kiểm chứng trên dữ liệu mùa
-              2025/26 (hậu vệ khớp CBI+tackles 69/71, tiền vệ khớp thêm recoveries 87/88).
+              — trần 2 điểm mỗi trận được thoả theo cấu tạo vì xác suất không vượt 1. Rổ hành
+              động theo vị trí do chính FPL cung cấp sẵn trong trường{" "}
+              <code>defensive_contribution</code>, đã kiểm chứng trên dữ liệu mùa 2025/26 (hậu
+              vệ khớp CBI+tackles 69/71, tiền vệ khớp thêm recoveries 87/88).
             </p>
-            <p className="rounded-md bg-caution/10 px-2.5 py-2 text-caution">
-              ⚠ Giới hạn: hành động phòng ngự <b>chưa phản ứng với đối thủ</b>. Đo được Gabriel
-              (Arsenal) có defcon = 0,293 giống hệt ở cả 8 vòng, gặp Coventry hay Chelsea không
-              khác gì — trong khi thực tế hậu vệ bị vây hãm sẽ phá bóng và cản phá nhiều hơn.
-              Sửa đúng phải dùng hệ số theo λ <i>bàn thua</i>, không phải hệ số độ khó hiện có
-              (vốn xây trên λ bàn thắng của chính đội mình, dùng vào đây sẽ cho kết quả ngược).
+            <p>
+              <b>Từ xp-0.15.0 (02/12/2026)</b>, xác suất vượt ngưỡng được tính{" "}
+              <b>riêng cho kịch bản đá chính và kịch bản vào thay</b> rồi mới cộng lại, với
+              phân phối âm nhị thức (đuôi dày hơn Poisson). Bản trước lấy số phút trung bình —
+              đã gồm cả khả năng ngồi ngoài — rồi mới tính đuôi, nên luôn ra thấp: 12 vòng đầu
+              mùa mô hình cho 0,07 điểm DefCon mỗi người mỗi trận, thực tế 0,21 (tiền vệ 0,02 so
+              với 0,16). Backtest 10 vòng: tỷ lệ hậu vệ vượt ngưỡng 6,8% → 11,0% (thực tế
+              10,9%). Hệ số theo λ <i>bàn thua</i> của đối thủ có nhưng rất nhạt (±4%), đúng như
+              đo được.
             </p>
             <p>Luật tính điểm đọc từ <code>game_config</code> của FPL cho mùa đang chạy (gồm <b>Defensive Contribution</b>) — không hard-code tên mùa hay điểm từng hạng mục.</p>
             <p>

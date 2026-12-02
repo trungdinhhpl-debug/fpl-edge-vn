@@ -28,7 +28,7 @@ from app.engine import opponent_profile as opp_mod
 from app.engine import penalties as pen_mod
 from app.engine import roles as roles_mod
 from app.engine.xmins import estimate_minutes
-from app.engine.xpoints import _poisson_ge_k, _poisson_at_least_one, expected_points
+from app.engine.xpoints import _poisson_at_least_one, expected_points
 from app.models import (
     ExpectedMinutes,
     Fixture,
@@ -757,13 +757,6 @@ def build_projections(
                         on_pitch = p_play * max(lam_for, 0.01)
                         share_goal = exp_goals_fx / on_pitch if p_play > 0 else 0.0
                         share_assist = exp_assists_fx / on_pitch if p_play > 0 else 0.0
-                        threshold = (
-                            RULES.defcon_threshold_def
-                            if p.element_type == 2
-                            else RULES.defcon_threshold_att
-                        )
-                        dc90 = bd.components["dc90"]
-                        p_hit = _poisson_ge_k(dc90 * bd.components["minutes_frac"], threshold)
                         mc_players.append(
                             MCPlayer(
                                 player_id=p.id,
@@ -774,7 +767,10 @@ def build_projections(
                                 share_goal=share_goal,
                                 share_assist=share_assist,
                                 saves90=(p.saves / max(p.minutes, 1) * 90) if p.element_type == 1 else 0.0,
-                                dc_hit_prob=p_hit,
+                                # cùng hai xác suất theo kịch bản với đường giải
+                                # tích, để trung bình MC khớp `bd.defcon`
+                                dc_hit_prob=bd.components["dc_hit_if_start"],
+                                dc_hit_prob_sub=bd.components["dc_hit_if_sub"],
                                 yellow90=p.yellow_cards / max(p.minutes, 1) * 90,
                                 # kỳ vọng bonus giải tích, KHÔNG cắt trần: MC quy
                                 # nó thành tần suất (chia 2) nên cắt ở đây sẽ làm

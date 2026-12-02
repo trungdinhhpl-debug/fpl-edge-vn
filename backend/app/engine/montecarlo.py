@@ -36,6 +36,9 @@ class MCPlayer:
     # (xem `_calibrated_shares`). None = dùng share như truyền vào.
     exp_goals: float | None = None
     exp_assists: float | None = None
+    # P(vượt ngưỡng DefCon) nếu vào sân từ ghế (~20 phút). Nhỏ nhưng có, và đường
+    # giải tích đã tính nó — thiếu thì MC thấp hơn xP ở người hay vào thay.
+    dc_hit_prob_sub: float = 0.0
 
 
 # --------------------------------------------------------- xoay tua DGW -----
@@ -411,9 +414,12 @@ def simulate_fixture(
 
         # defensive contribution
         comp["defcon"] = 0.0
-        if p.element_type in RULES.defcon_positions and p.dc_hit_prob > 0:
-            hit = rng.random(n) < p.dc_hit_prob
-            dc_arr = np.where(started & hit, RULES.defcon_points, 0.0)
+        if p.element_type in RULES.defcon_positions and (
+            p.dc_hit_prob > 0 or p.dc_hit_prob_sub > 0
+        ):
+            u = rng.random(n)
+            hit = (started & (u < p.dc_hit_prob)) | (subbed & (u < p.dc_hit_prob_sub))
+            dc_arr = np.where(hit, RULES.defcon_points, 0.0)
             pts += dc_arr
             comp["defcon"] = float(dc_arr.mean())
 

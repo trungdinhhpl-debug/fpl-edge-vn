@@ -81,8 +81,8 @@ class XPBreakdown:
     components: dict = field(default_factory=dict)
 
 
-def _shrink(rate: float, prior: float, minutes: float) -> float:
-    w = minutes / (minutes + SHRINK_MINUTES)
+def _shrink(rate: float, prior: float, minutes: float, k: float = SHRINK_MINUTES) -> float:
+    w = minutes / (minutes + k)
     return w * rate + (1 - w) * prior
 
 
@@ -112,6 +112,55 @@ DEFCON_LAMBDA_REF = 1.3
 # Đo được điều đó cần dữ liệu từng trận, tức `player_gameweek_stats`, bảng vừa mới
 # bắt đầu tích. Xem lại sau vài chục vòng.
 DEFCON_ELASTICITY = 0.15
+
+
+# ---- DefCon: xác suất VƯỢT NGƯỠNG, không phải số hành động trung bình ----------
+# Đo 02/12/2026 trên 3.763 dự báo đóng băng (GW1–12): mô hình cho 0.069 điểm
+# DefCon mỗi người mỗi trận, thật là 0.212 — thấp GẤP BA (MID gấp bảy). Backtest
+# trên `/event/{gw}/live/` GW3–12 (chỉ dùng thông tin trước mỗi vòng) tách ra ba
+# nguyên nhân, xếp theo độ lớn:
+#
+#   1. Lấy phút TRUNG BÌNH (gồm cả khả năng không ra sân) rồi mới tính đuôi. Ngưỡng
+#      10/12 nằm ở đuôi lồi nên trung bình trước rồi đuôi sau luôn thấp hơn đuôi
+#      của từng kịch bản rồi mới trung bình: DEF 6.8% -> 9.7% (thật 10.9%).
+#   2. Poisson có đuôi quá mỏng: số hành động mỗi trận phân tán hơn Poisson, và
+#      tỷ lệ/90 của cầu thủ bản thân cũng chỉ là ước lượng. Âm nhị thức r=5 khớp
+#      tổng ở cả DEF (11.0% vs 10.9%) lẫn MID (3.7% vs 4.3%).
+#   3. Co về prior vị trí quá mạnh: tiền vệ phòng ngự 12/90 bị kéo về 6/90. Co
+#      270 phút (thay 540) cho log-loss tốt nhất trong lưới đã thử.
+# Log-loss: DEF 0.440 -> 0.311, MID 0.270 -> 0.151. Script: defcon_backtest.py
+# (scratchpad phiên 02/12/2026), lưới {Poisson, NB r=12/8/5} × {540, 360, 270}.
+DEFCON_NB_DISPERSION = 5.0
+DC_SHRINK_MINUTES = 270.0
+DEFCON_SUB_MINUTES = 20.0
+
+
+def _nb_ge_k(mu: float, k: int, r: float = DEFCON_NB_DISPERSION) -> float:
+    """P(X >= k) với X ~ Âm nhị thức trung bình `mu`, phương sai mu + mu²/r."""
+    if mu <= 0 or k <= 0:
+        return 0.0 if k > 0 else 1.0
+    p = r / (r + mu)
+    pmf = p ** r
+    cdf = 0.0
+    for i in range(k):
+        cdf += pmf
+        pmf *= (i + r) / (i + 1) * (1.0 - p)
+    return max(0.0, min(1.0, 1.0 - cdf))
+
+
+def defcon_scenarios(xmins: float, p_start: float, p_appear: float) -> tuple[float, float, float]:
+    """(phút nếu đá chính, phút nếu vào thay, P(vào thay)) khớp đúng `xmins`.
+
+    xMins = p_start·m_start + p_sub·m_sub. Người vào thay đá ~20 phút; phần còn
+    lại của xMins thuộc về kịch bản đá chính.
+    """
+    p_sub = max(0.0, p_appear - p_start)
+    if p_start <= 1e-6:
+        m_sub = xmins / p_sub if p_sub > 1e-6 else 0.0
+        return 0.0, min(m_sub, 45.0), p_sub
+    m_sub = DEFCON_SUB_MINUTES
+    m_start = (xmins - p_sub * m_sub) / p_start
+    return max(30.0, min(95.0, m_start)), m_sub, p_sub
 
 
 def _defcon_fixture_adj(lam_conceded: float) -> float:
@@ -250,7 +299,8 @@ def expected_points(
         season_a = (1 - w_a) * season_a + w_a * assists_season / mins90
         prior_a = (1 - w_a) * prior_a + w_a * (prior_a if prior_a90 is None else prior_a90)
     xa90 = _shrink(season_a, prior_a, minutes_season)
-    dc90 = _shrink(dc_season / mins90, PRIOR_DC90.get(pos, 4.0), minutes_season)
+    dc90 = _shrink(dc_season / mins90, PRIOR_DC90.get(pos, 4.0), minutes_season,
+                   k=DC_SHRINK_MINUTES)
     # Bốn tỷ lệ này cũng phải co giãn theo cỡ mẫu như ba tỷ lệ trên. Không co giãn
     # thì `tổng_mùa / (phút/90)` nổ ở mẫu bé — xem chú thích ở PRIOR_BPS90.
     saves90 = (
@@ -364,6 +414,7 @@ def expected_points(
 
     # defensive contribution (2025/26)
     defcon_ev = 0.0
+    dc_hit_start = dc_hit_sub = 0.0
     if pos in rules.defcon_positions:
         threshold = (
             rules.defcon_threshold_def if pos == 2 else rules.defcon_threshold_att
@@ -372,9 +423,13 @@ def expected_points(
         # một xác suất defcon ở mọi vòng — gặp Man City hay gặp đội cuối bảng cũng
         # vậy. Hệ số phải theo λ BÀN THUA (sức ép phải chống đỡ), không phải
         # `fixture_adj` vốn xây trên λ bàn thắng của chính đội mình.
-        exp_actions = dc90 * minutes_frac * _defcon_fixture_adj(lam_conceded)
-        p_hit = _poisson_ge_k(exp_actions, threshold)
-        defcon_ev = rules.defcon_points * p_hit
+        rate90 = dc90 * _defcon_fixture_adj(lam_conceded)
+        # Đuôi tính TRONG từng kịch bản phút rồi mới cộng theo xác suất kịch bản —
+        # xem DEFCON_NB_DISPERSION về vì sao không lấy phút trung bình.
+        m_start, m_sub, p_sub = defcon_scenarios(xmins, p_start, p_appear)
+        dc_hit_start = _nb_ge_k(rate90 * m_start / 90.0, threshold)
+        dc_hit_sub = _nb_ge_k(rate90 * m_sub / 90.0, threshold)
+        defcon_ev = rules.defcon_points * (p_start * dc_hit_start + p_sub * dc_hit_sub)
 
     # bonus — from BPS/90 blended with attacking/CS involvement.
     # BPS mang từ mùa trước sang được quy về luật đang áp trước khi dùng: mùa
@@ -442,6 +497,10 @@ def expected_points(
             "xg90": round(xg90, 3),
             "xa90": round(xa90, 3),
             "dc90": round(dc90, 2),
+            # P(vượt ngưỡng DefCon) TRONG từng kịch bản — Monte Carlo rút theo
+            # đúng hai số này để trung bình của nó khớp `defcon` ở trên.
+            "dc_hit_if_start": round(dc_hit_start, 5),
+            "dc_hit_if_sub": round(dc_hit_sub, 5),
             "fixture_adj": round(fixture_adj, 3),
             "minutes_frac": round(minutes_frac, 3),
             "lam_team_goals": round(lam_team_goals, 3),

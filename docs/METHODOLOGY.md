@@ -97,15 +97,31 @@ appearance  = P(≥60')·2 + (P(appear) − P(≥60'))·1
 clean_sheet = e^(−λ_conceded) · P(≥60') · cs_pts[pos]
 conceded    = (λ_conceded / 2) · (−1) · P(≥60')          # GK/DEF
 saves_EV    = (saves90 · xMins/90 · shot_adj) / 3         # GK
-defcon_EV   = 2 · P(actions ≥ ngưỡng)                     # Poisson, KHÔNG có fixture_adj
+defcon_EV   = 2 · [p_start·P(X_start ≥ ngưỡng) + p_sub·P(X_sub ≥ ngưỡng)]   # âm nhị thức r=5
 bonus_EV    = chia quỹ 6 điểm trong nội bộ trận            # xem 2c
 ```
 
 **Defensive Contribution là luật NGƯỠNG, không phải tỷ lệ.** Hậu vệ đạt ≥ 10 hành
 động được 2 điểm; tiền vệ và tiền đạo cần ≥ 12; thủ môn không có. Mô hình vì thế
-tính `2 · P(số hành động ≥ ngưỡng)` với số hành động ~ Poisson(dc90 · xMins/90) —
-không nhân tỷ lệ, và trần 2 điểm được thoả theo cấu tạo vì xác suất ≤ 1. Điểm và
-ngưỡng đọc từ API: `{'DEF': 2, 'MID': 2, 'FWD': 2, 'GKP': 0}`.
+tính `2 · P(số hành động ≥ ngưỡng)` — không nhân tỷ lệ, và trần 2 điểm được thoả
+theo cấu tạo vì xác suất ≤ 1. Điểm và ngưỡng đọc từ API:
+`{'DEF': 2, 'MID': 2, 'FWD': 2, 'GKP': 0}`.
+
+**Từ xp-0.15.0 (02/12/2026), xác suất đó tính TRONG từng kịch bản phút.** Đá chính
+(phút khớp xMins, ~85') và vào thay (20') mỗi kịch bản một đuôi, rồi mới cộng theo
+xác suất kịch bản. Bản trước lấy `dc90 · xMins/90` — phút trung bình đã gồm cả khả
+năng ngồi ngoài — rồi mới tính đuôi; ngưỡng nằm ở đuôi lồi nên cách đó luôn ra thấp
+hơn. Số hành động theo **âm nhị thức r = 5** (phương sai μ + μ²/5) thay Poisson, và
+tỷ lệ/90 co về prior vị trí sau **270 phút** thay 540 (tiền vệ phòng ngự 12/90 không
+còn bị kéo về 6/90).
+
+Vì sao: 3.763 dự báo đóng băng GW1–12 cho DefCon **0.069** điểm/người/trận, thật
+**0.212** (hậu vệ 0.161 vs 0.372, tiền vệ 0.022 vs 0.163). Backtest trên
+`/event/{gw}/live/` GW3–12, chỉ dùng thông tin trước mỗi vòng, lưới {Poisson, NB
+r = 12/8/5} × {540, 360, 270 phút}: tỷ lệ vượt ngưỡng hậu vệ 6.8% → 11.0% (thật
+10.9%), tiền vệ 0.9% → 3.7% (thật 4.3%); log-loss hậu vệ 0.440 → 0.311, tiền vệ
+0.270 → 0.151. Monte Carlo rút đúng hai xác suất kịch bản đó nên trung bình của nó
+khớp `defcon_EV`.
 
 Rổ hành động khác nhau theo vị trí — hậu vệ tính CBIT (clearances, blocks,
 interceptions, tackles), tiền vệ và tiền đạo tính thêm recoveries (CBIRT). Engine
@@ -116,18 +132,17 @@ tiền đạo 19/19, thủ môn luôn bằng 0.
 
 **Hai giới hạn của phần này, nói rõ vì chúng không nhìn ra từ công thức:**
 
-- **Không có điều chỉnh theo đối thủ.** `fixture_adj` chỉ áp cho bàn thắng và kiến
-  tạo. Hành động phòng ngự thì chưa phản ứng với sức ép: đo được Gabriel (Arsenal)
-  có `defcon_EV = 0.293` **giống hệt nhau ở cả 8 vòng**, gặp Coventry hay Chelsea
-  không khác gì. Thực tế hậu vệ bị vây hãm sẽ phá bóng và cản phá nhiều hơn. Sửa
-  đúng thì phải dùng một hệ số theo **λ bàn thua** (giống `shot_adj` của thủ môn),
-  không phải `fixture_adj` vốn xây trên λ bàn thắng của chính đội mình — dùng nhầm
-  hệ số đó sẽ cho kết quả ngược.
-- **Poisson có thể quá hẹp.** Số hành động mỗi trận thường phân tán rộng hơn Poisson
-  (over-dispersed), mà `P(X ≥ 10)` rất nhạy với đuôi phân phối khi trung bình nằm
-  sát ngưỡng. Kiểm được điều này cần số liệu **từng trận** (`player_gameweek_stats`,
-  hiện rỗng vì `SYNC_PLAYERS_DETAIL` đang tắt); trước khi có, đây là một giả định
-  chưa kiểm chứng chứ không phải một lựa chọn đã đo.
+- **Điều chỉnh theo đối thủ rất nhạt — và đó là số đo.** Bản đầu không có hệ số
+  nào (Gabriel có `defcon_EV = 0.293` giống hệt ở cả 8 vòng). Nay số hành động nhân
+  `(λ_bàn_thua / 1.3)^0.15`, chặn 0.80–1.20 (`DEFCON_ELASTICITY`): đo trên 272 cầu
+  thủ 2025/26, nhóm thủng lưới nhiều nhất nhận ×1.77 bàn thua nhưng chỉ làm ×1.04
+  hành động phòng ngự. Dùng `fixture_adj` (λ bàn thắng của chính đội) ở đây sẽ cho
+  kết quả ngược.
+- **~~Poisson có thể quá hẹp~~ — đã đo và sửa ở xp-0.15.0** (xem trên). Độ phân tán
+  r = 5 là của DỰ BÁO, không phải của riêng số hành động mỗi trận: trận 90 phút đo
+  được r ≈ 12–40 trong từng nhóm tỷ lệ; phần dày thêm đến từ sai số của chính ước
+  lượng dc90. Hậu vệ phòng ngự nhiều nhất vẫn bị đoán thấp (Hill BOU: 0.93 vs thật
+  1.33 điểm/trận) — tỷ lệ riêng của cầu thủ mùa trước chưa được dùng làm prior.
 
 **Luật tính điểm** đọc từ `app/scoring.py`, nạp nguyên văn từ
 `bootstrap-static.game_config` của mùa đang chạy (gồm Defensive Contribution) —
@@ -354,11 +369,11 @@ lần rút) để khép phần còn lại — chủ yếu là chặn tự kiến
   tiền đạo −0.50); P(haul) Haaland 24.9% → 19.0%, Mbeumo 34.1% → 28.3%, Palmer 21.7% →
   15.6%. Người đá luân phiên thì ngược lại (Okafor 1.6% → 6.3%).
 
-**Còn lệch, chưa sửa:** sau khi bàn thắng không còn che, tổng MC/xP của hậu vệ là
-0.98 vì **defcon** MC chỉ đạt 0.87 (hậu vệ) / 0.83 (tiền vệ): xác suất đạt ngưỡng
-tính từ `dc90 × xMins/90` — đã gồm khả năng ra sân — rồi lại chỉ trao khi đá chính,
-và thiếu hệ số theo λ bàn thua. Cứu thua thủ môn 0.91 và thẻ phạt của MC dùng tỷ lệ
-thô chưa co; MC cũng chưa trừ 11m hỏng.
+**Còn lệch, chưa sửa:** ~~defcon MC chỉ đạt 0.87 (hậu vệ) / 0.83 (tiền vệ)~~ — đã
+sửa ở xp-0.15.0: MC rút `dc_hit_if_start` khi đá chính và `dc_hit_if_sub` khi vào
+thay, đúng hai xác suất mà đường giải tích dùng (đã gồm hệ số theo λ bàn thua). Cứu
+thua thủ môn 0.91 và thẻ phạt của MC dùng tỷ lệ thô chưa co; MC cũng chưa trừ 11m
+hỏng.
 
 Chế độ chẩn đoán để đo lại: `simulate_fixture(..., collect=dict)` và
 `build_projections(..., collect_components=dict)` trả về trung bình **từng thành
