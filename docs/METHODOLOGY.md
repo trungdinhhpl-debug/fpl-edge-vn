@@ -44,6 +44,41 @@ top-10 mỗi vòng 15,0% → 15,8%, log-loss đá chính 0,306 → 0,298; nhóm 
 0,714 so với thật 0,717 (trước 0,667). Chia riêng theo tuyến (hậu vệ/tiền vệ/
 tiền đạo theo đội hình các vòng trước) không tốt hơn chia chung.
 
+### 1a-bis. Bắt kịp người vừa đổi vai trò (xp-0.18.0, `xmins.FAST_RECENT_*`)
+
+Cách cũ chia đều 5 trận gần nhất (trọng số phần gần đây 5/8). Người ngồi ghế 3 trận
+rồi đá chính 2 trận liền vẫn chỉ được ~40% — trong khi đội hình đá chính rất "dính":
+trận gần nhất nói nhiều hơn hẳn. Từ 0.18.0, **vòng kế tiếp** dùng tín hiệu nhanh:
+
+```
+3 trận gần nhất, trọng số 1 ; 0,2 ; 0,04   (trận gần nhất = 1)
+một trận tính:  ≥ 60'                     → 1   (như cũ)
+                đá chính, rời sân < 60'   → 0,5
+                còn lại                   → 0
+phần gần đây  = Σw / (Σw + 1)   (cũ: n / (n + 3))
+```
+
+Đếm "đá chính" bằng cờ `starts` thật của FPL thì **tệ hơn** cách "≥ 60'" (log-loss
+0,386 → 0,395): đá chính mà bị thay sớm thường báo trước việc mất chỗ. Mức 0,5 ở
+giữa là tốt nhất; thiếu cờ thì công thức tự rơi về đúng "≥ 60'".
+
+Tín hiệu nhanh chỉ đúng cho vòng kế tiếp. Đoán xa (lịch sử tới vòng t−h, đoán vòng
+t) thì nó tệ hơn cách cũ từ h = 3, vì người vừa bị cất một trận thường quay lại.
+Engine trộn hai bản (mỗi bản đã bảo toàn suất, trộn tuyến tính nên tổng vẫn 1 + 10):
+
+```
+P(vòng cách vòng đầu h−1 vòng) = λ_h·nhanh + (1−λ_h)·cũ,   λ_1 = 1, λ_2 = 0,5, λ_{≥3} = 0,25
+```
+
+Kiểm lại trên dự báo đóng băng GW2–12 (n = 5.430; tham số chọn trên GW4–8, thử trên
+GW9–12): log-loss P(đá chính) 0,386 → 0,356 (tập thử 0,385 → 0,353), Spearman xP
+từng vòng 0,404 → 0,438, tốt hơn 10/11 vòng (tập thử 0,375 → 0,425), RMSE 2,836 →
+2,812. Nhóm vừa đổi vai trò (2 vòng cuối khác hẳn cả mùa, n = 346): log-loss 0,654 →
+0,537, Spearman 0,19 → 0,31. Đoán xa với λ_h: h = 2 0,440 → 0,427; h = 3 0,470 →
+0,466; h = 5 0,502 → 0,499. Trạng thái chấn thương lúc đó không có trong API nên
+người bản chụp cho 0% được giữ 0%, còn lại coi là sẵn sàng — hai bản chịu cùng cách
+xử lý đó. Script: `minutes_backtest.py` (dữ liệu `/event/{gw}/live/` + bản chụp).
+
 ### 1b. Chế độ tiền mùa (`services/season_state.py`)
 
 Một dự báo làm trước khi bóng lăn và một dự báo làm giữa tháng 12 không phải cùng

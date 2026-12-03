@@ -31,6 +31,40 @@ PRIOR_APPEAR_RATE = 0.60
 # tức gần đúng con số 0.6 vẫn dùng trước đây, nhưng với n=1 nó chỉ còn 0.25.
 RECENT_SMOOTHING = 3.0
 
+# ---- tín hiệu "nhanh" cho vòng sắp tới (xp-0.18.0) ---------------------------
+# Đội hình đá chính rất "dính": trận gần nhất nói nhiều hơn hẳn 5 trận chia đều.
+# Kiểm lại trên dự báo đóng băng GW2–12 mùa 2026/27 (n=5.430 lượt cầu thủ-vòng,
+# chọn tham số trên GW4–8, thử trên GW9–12): 3 vòng gần nhất, trọng số giảm 0,2
+# mỗi vòng lùi lại (1 ; 0,2 ; 0,04), làm mượt k=1 → log-loss P(đá chính) 0,386 →
+# 0,356, Spearman xP từng vòng 0,404 → 0,438 (tốt hơn 10/11 vòng); nhóm vừa đổi vai
+# trò (2 vòng cuối khác hẳn cả mùa) 0,19 → 0,31. Cùng lúc thử đếm "đá chính" bằng
+# cờ `starts` thật của FPL thay cho "đá ≥ 60'": TỆ HƠN (0,386 → 0,395) — đá chính mà
+# bị thay sớm thường báo trước việc mất chỗ (chấn thương, xoay tua). Cách tốt nhất
+# là ở giữa: ≥ 60' tính 1, đá chính mà rời sân sớm tính 0,5. Thiếu cờ đá chính thì
+# công thức tự rơi về đúng "≥ 60'".
+FAST_RECENT_WINDOW = 3
+FAST_RECENT_DECAY = 0.2
+FAST_RECENT_SMOOTHING = 1.0
+EARLY_OFF_START_CREDIT = 0.5
+# Tín hiệu nhanh chỉ đúng cho vòng KẾ TIẾP. Đoán xa hơn (dùng lịch sử tới t−h để
+# đoán vòng t) thì nó tệ hơn cách cũ từ h=3: người vừa bị cất một trận thường quay
+# lại. Trộn p = λ·nhanh + (1−λ)·cũ, λ chọn theo log-loss trên GW7–12: h=1 → 1,
+# h=2 → 0,5, h≥3 → 0,25 (h=3: 0,470 → 0,466; h=5: 0,502 → 0,499).
+FAST_WEIGHT_BY_OFFSET = {1: 1.0, 2: 0.5}
+FAST_WEIGHT_FAR = 0.25
+
+
+def fast_weight(offset: int) -> float:
+    """Trọng số của tín hiệu nhanh cho vòng cách vòng lập kế hoạch đầu tiên `offset−1` vòng."""
+    return FAST_WEIGHT_BY_OFFSET.get(max(1, offset), FAST_WEIGHT_FAR)
+
+
+def start_credit(minutes: int, started: int | None) -> float:
+    """Một trận tính bao nhiêu "lần đá chính" cho tín hiệu nhanh."""
+    if minutes >= 60:
+        return 1.0
+    return EARLY_OFF_START_CREDIT if started else 0.0
+
 # Players at newly-promoted clubs have ZERO Premier League minutes, so the
 # minutes-based rate above would rate every one of them at ~2% to start — i.e.
 # the model would claim the club fields nobody. For those squads we fall back to
@@ -129,6 +163,12 @@ def estimate_minutes(
     # Tỷ lệ đá chính nền cho RIÊNG cầu thủ này (từ mùa trước, đã kéo về mức nền
     # theo độ liên quan). None = không có nền lịch sử -> dùng hằng số toàn giải.
     prior_start_rate: float | None = None,
+    # Cờ đá chính FPL từng trận, song song với `recent_minutes` (chỉ dùng khi
+    # `fast=True`). None hoặc lệch độ dài -> coi như không có cờ.
+    recent_starts: list[int] | None = None,
+    # True = tín hiệu nhanh cho vòng kế tiếp (xem FAST_RECENT_*). Mặc định giữ
+    # nguyên cách cũ để mọi chỗ gọi khác không đổi hành vi.
+    fast: bool = False,
 ) -> MinutesEstimate:
     avail_mult, avail_reason = _availability_multiplier(status, chance_of_playing)
 
@@ -211,7 +251,23 @@ def estimate_minutes(
     # lộ ra chỉ vì `player_gameweek_stats` chưa bao giờ có dữ liệu, nên nhánh này
     # chưa từng chạy thật. Cùng tinh thần làm mượt Laplace đã dùng ở
     # `_completion_rate`: một trận là một trận, không phải một kết luận.
-    if recent_minutes:
+    if recent_minutes and fast:
+        last = recent_minutes[-FAST_RECENT_WINDOW:]
+        flags = (
+            recent_starts[-FAST_RECENT_WINDOW:]
+            if recent_starts is not None and len(recent_starts) == len(recent_minutes)
+            else [None] * len(last)
+        )
+        n = len(last)
+        ws = [FAST_RECENT_DECAY ** (n - 1 - i) for i in range(n)]   # trận gần nhất = 1
+        sw = sum(ws)
+        recent_start = sum(w_ * start_credit(m, s) for w_, m, s in zip(ws, last, flags)) / sw
+        recent_appear = sum(w_ * (1.0 if m > 0 else 0.0) for w_, m in zip(ws, last)) / sw
+        w = sw / (sw + FAST_RECENT_SMOOTHING)
+        start_signal = w * recent_start + (1.0 - w) * start_rate
+        appear_signal = w * recent_appear + (1.0 - w) * appear_rate
+        sample_note = f"{n} recent games, latest weighted"
+    elif recent_minutes:
         last = recent_minutes[-5:]
         recent_start = sum(1 for m in last if m >= 60) / len(last)
         recent_appear = sum(1 for m in last if m > 0) / len(last)
@@ -379,3 +435,33 @@ def rebalance_team_starts(estimates: dict[int, MinutesEstimate],
         for pid, p in zip(pids, new):
             out[pid] = with_p_start(estimates[pid], p)
     return out
+
+
+def blend_estimates(fast: MinutesEstimate, slow: MinutesEstimate,
+                    lam: float) -> MinutesEstimate:
+    """lam·nhanh + (1−lam)·cũ, từng đại lượng một.
+
+    Trộn tuyến tính nên nếu cả hai bản đã bảo toàn suất (mỗi đội 1 + 10) thì bản
+    trộn cũng vậy. lam=1 trả nguyên bản nhanh, lam=0 nguyên bản cũ.
+    """
+    lam = max(0.0, min(1.0, lam))
+    if lam >= 1.0:
+        return fast
+    if lam <= 0.0:
+        return slow
+
+    def mix(a: float, b: float) -> float:
+        return lam * a + (1.0 - lam) * b
+
+    main = fast if lam >= 0.5 else slow
+    return MinutesEstimate(
+        xmins=round(mix(fast.xmins, slow.xmins), 1),
+        p_start=round(mix(fast.p_start, slow.p_start), 3),
+        p_sub=round(mix(fast.p_sub, slow.p_sub), 3),
+        p_no_play=round(mix(fast.p_no_play, slow.p_no_play), 3),
+        p_60_plus=round(mix(fast.p_60_plus, slow.p_60_plus), 3),
+        confidence=main.confidence,
+        ci_low=round(mix(fast.ci_low, slow.ci_low), 1),
+        ci_high=round(mix(fast.ci_high, slow.ci_high), 1),
+        reason=main.reason,
+    )

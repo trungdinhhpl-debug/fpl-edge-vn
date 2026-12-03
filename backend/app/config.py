@@ -284,7 +284,14 @@ class Settings(BaseSettings):
     #   dự báo đóng băng GW1–12 (n=3.763): Spearman tốt hơn 10/12 vòng (+0.004),
     #   RMSE 2.883 -> 2.874, top-10 15.0% -> 15.8%, log-loss đá chính 0.306 ->
     #   0.298. Xem xmins.rebalance_team_starts.
-    model_version: str = "xp-0.17.0"
+    # 0.18.0 (2026-12-03): phút thi đấu bắt kịp người vừa đổi vai trò. Vòng kế
+    #   tiếp dùng tín hiệu "nhanh": 3 trận gần nhất, trọng số 1 ; 0,2 ; 0,04, làm
+    #   mượt k=1; đá chính mà rời sân trước 60' tính 0,5. Vòng xa hơn trộn dần về
+    #   cách cũ (h=2: 50%, h≥3: 25% nhanh). Dự báo đóng băng GW2–12 (n=5.430):
+    #   log-loss đá chính 0.386 -> 0.356, Spearman xP từng vòng 0.404 -> 0.438
+    #   (10/11 vòng), RMSE 2.836 -> 2.812; nhóm vừa đổi vai trò 0.19 -> 0.31. Đếm
+    #   bằng cờ đá chính thật của FPL thì TỆ HƠN (0.395). Xem xmins.FAST_RECENT_*.
+    model_version: str = "xp-0.18.0"
 
     @property
     def cors_list(self) -> list[str]:

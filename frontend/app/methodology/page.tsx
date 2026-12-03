@@ -41,6 +41,15 @@ export default function MethodologyPage() {
               → 15,8%.
             </p>
             <p>
+              <b>Bắt kịp người vừa đổi vai trò:</b> đội hình đá chính rất &quot;dính&quot; nên trận
+              gần nhất nói nhiều hơn 5 trận chia đều. Từ xp-0.18.0, vòng kế tiếp dùng 3 trận gần
+              nhất với trọng số 1 ; 0,2 ; 0,04 — đá đủ 60&apos; tính 1, đá chính mà bị thay sớm tính
+              0,5. Các vòng xa hơn trộn dần về cách cũ (vòng thứ hai 50%, từ vòng thứ ba 25%),
+              vì người vừa bị cất một trận thường quay lại. Chạy thử trên dự báo đã khoá GW2–12:
+              xếp hạng xP tốt hơn 10/11 vòng (Spearman 0,404 → 0,438), riêng nhóm vừa đổi vai trò
+              0,19 → 0,31.
+            </p>
+            <p>
               <b>Chuyển sang dữ liệu thật:</b> tỷ lệ đá chính được làm mượt (Laplace) nên một
               trận duy nhất không tạo ra kết luận chắc nịch — đá chính vòng 1 cho ~63% chứ không
               phải 98%, ngồi ghế vòng 1 cho ~30% chứ không phải 0%. Độ tự tin chỉ tăng khi bằng

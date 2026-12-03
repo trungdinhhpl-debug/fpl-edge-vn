@@ -30,7 +30,9 @@ from app.engine import roles as roles_mod
 from app.engine.xmins import (
     TEAM_START_SLOTS,
     MinutesEstimate,
+    blend_estimates,
     estimate_minutes,
+    fast_weight,
     rebalance_team_starts,
 )
 from app.engine.xpoints import _poisson_at_least_one, expected_points
@@ -240,11 +242,15 @@ def build_projections(
 
     # recent per-GW minutes (optional; present only if detail sync ran)
     recent_minutes: dict[int, list[int]] = defaultdict(list)
+    # Cờ đá chính FPL, song song từng phần tử với `recent_minutes` (tín hiệu nhanh
+    # của mô hình phút tính "đá chính nhưng rời sân trước 60'" là nửa lần).
+    recent_starts: dict[int, list[int]] = defaultdict(list)
     stats = db.scalars(
         select(PlayerGameweekStat).order_by(PlayerGameweekStat.gameweek)
     ).all()
     for s in stats:
         recent_minutes[s.player_id].append(s.minutes)
+        recent_starts[s.player_id].append(s.starts or 0)
 
     # How far last season still describes each player (new club / new manager).
     # Neither is in the FPL API, so this comes from a configured list.
@@ -392,9 +398,11 @@ def build_projections(
 
     n_written = 0
 
-    def _raw_minutes_estimate(p, team_id: int):
+    def _raw_minutes_estimate(p, team_id: int, fast: bool = False):
         """estimate_minutes cho một cầu thủ ở một trận, chấm RIÊNG từng người."""
         return estimate_minutes(
+            recent_starts=recent_starts.get(p.id) or None,
+            fast=fast,
             element_type=p.element_type,
             status=p.status,
             chance_of_playing=p.chance_of_playing_next_round,
@@ -415,18 +423,31 @@ def build_projections(
     # đóng băng GW1–12 (2026/27, n=3.763): Spearman tốt hơn 10/12 vòng (+0.0045
     # TB), RMSE 2.883 → 2.874, top-10 15.0% → 15.8%, P(đá chính) hết lệch thấp
     # (nhóm 50–80%: nói 0.667 → 0.714, thật 0.717). Chia theo từng tuyến không hơn.
-    est_cache: dict[int, MinutesEstimate] = {}
+    #
+    # Hai bản, mỗi bản đều đã bảo toàn suất: "nhanh" (trận gần nhất nặng ký —
+    # đúng nhất cho vòng kế tiếp) và "cũ" (5 trận chia đều — đúng hơn khi đoán xa).
+    # Vòng càng xa vòng lập kế hoạch đầu tiên thì càng nghiêng về bản cũ
+    # (xmins.fast_weight). Trộn tuyến tính nên tổng mỗi đội vẫn đúng 1 + 10.
+    _groups = {p.id: ("GK" if p.element_type == 1 else "OUT") for p in players}
+    est_slow: dict[int, MinutesEstimate] = {}
+    est_fast: dict[int, MinutesEstimate] = {}
     for _tid, _squad in players_by_team.items():
-        est_cache.update(rebalance_team_starts(
+        est_slow.update(rebalance_team_starts(
             {p.id: _raw_minutes_estimate(p, _tid) for p in _squad},
-            {p.id: ("GK" if p.element_type == 1 else "OUT") for p in _squad},
-            TEAM_START_SLOTS,
+            _groups, TEAM_START_SLOTS,
+        ))
+        est_fast.update(rebalance_team_starts(
+            {p.id: _raw_minutes_estimate(p, _tid, fast=True) for p in _squad},
+            _groups, TEAM_START_SLOTS,
         ))
 
-    def _minutes_estimate(p, team_id: int):
-        """Ước lượng phút một trận (không phụ thuộc vòng), đã bảo toàn suất đá chính."""
-        est = est_cache.get(p.id)
-        return est if est is not None else _raw_minutes_estimate(p, team_id)
+    def _minutes_estimate(p, team_id: int, gw: int | None = None):
+        """Ước lượng phút một trận ở vòng `gw` (None = vòng kế tiếp), đã bảo toàn suất."""
+        fast, slow = est_fast.get(p.id), est_slow.get(p.id)
+        if fast is None or slow is None:
+            return _raw_minutes_estimate(p, team_id)
+        offset = 1 if gw is None else gw - start_gw + 1
+        return blend_estimates(fast, slow, fast_weight(offset))
 
     # ---- chấm 11m: tỷ lệ đo ở cấp GIẢI, người đá đọc từ `penalties_order` ------
     # Có số quả 11m thật (API Premier League) thì đếm thẳng. Không có thì suy từ
@@ -570,7 +591,7 @@ def build_projections(
         )
         return adj
 
-    def _allocate_gw_bonus(gw_fx: dict) -> dict[tuple[int, int], float]:
+    def _allocate_gw_bonus(gw_fx: dict, gw: int) -> dict[tuple[int, int], float]:
         """Chia quỹ 6 điểm bonus của TỪNG TRẬN, trả về {(player_id, fixture_id): bonus}.
 
         Phải chạy trước vòng lặp chính vì bonus của một cầu thủ phụ thuộc vào 21
@@ -591,7 +612,7 @@ def build_projections(
                 lam_for, lam_against = ts.expected_goals(team_id, opp_id, is_home)
                 lam_of[(team_id, fixture_id)] = lam_for
                 for p in players_by_team.get(team_id, []):
-                    est = _minutes_estimate(p, team_id)
+                    est = _minutes_estimate(p, team_id, gw)
                     if est.xmins <= 0:
                         continue
                     c = _xp(p, est, lam_for, lam_against, team_id, None).components
@@ -641,7 +662,7 @@ def build_projections(
         gw_fx = fx_by_gw.get(gw, {})
         # baseline chỉ cần xP, không cần phân phối — bỏ Monte Carlo cho nhanh
         run_mc = not market_only
-        bonus_by_player_fixture, goal_scales, assist_scales = _allocate_gw_bonus(gw_fx)
+        bonus_by_player_fixture, goal_scales, assist_scales = _allocate_gw_bonus(gw_fx, gw)
 
         if market_only:
             # Chỉ tính cho trận CÓ kèo. Trận không có kèo thì TeamStrength rơi về
@@ -653,7 +674,7 @@ def build_projections(
                         continue
                     lam_for, lam_against = ts.expected_goals(team.id, opp_id, is_home)
                     for p in players_by_team.get(team.id, []):
-                        est = _minutes_estimate(p, team.id)
+                        est = _minutes_estimate(p, team.id, gw)
                         bd = _xp(
                             p, est, lam_for, lam_against, team.id,
                             bonus_by_player_fixture.get((p.id, fixture_id)),
@@ -687,7 +708,7 @@ def build_projections(
                 mc_players: list[MCPlayer] = []
 
                 for p in squad:
-                    est = apply_fatigue(_minutes_estimate(p, team.id), fatigue)
+                    est = apply_fatigue(_minutes_estimate(p, team.id, gw), fatigue)
                     bd = _xp(
                         p, est, lam_for, lam_against, team.id,
                         bonus_by_player_fixture.get((p.id, fixture_id)),
