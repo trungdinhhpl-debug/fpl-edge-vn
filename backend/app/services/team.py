@@ -24,6 +24,7 @@ from app.services.departures import player_departed
 from app.services.field import field_eo, tilt
 from app.services.common import (
     horizon_xp,
+    pair_moves_by_position,
     planning_start_gw,
     player_public,
     projections_for_gw,
@@ -399,9 +400,16 @@ def optimize_next_gw(db: Session, squad_ids: list[int], bank: int = 0,
     res["field"] = source
     _tag_eo(res["transfers_in_detail"] + res["transfers_out_detail"]
             + res["starting_detail"], eo)
+    # Ghép theo vị trí, không theo thứ tự: zip từng in "Virgil (DEF) → B.Fernandes
+    # (MID)" và "Palmer (MID) → Hall (DEF)" cho cùng một cặp nước đi hợp lệ.
+    moved = list(res["transfers_out"]) + list(res["transfers_in"])
+    pos = dict(db.execute(
+        select(Player.id, Player.element_type).where(Player.id.in_(moved or [-1]))
+    ).all())
     res["explanations"] = [
         _explain_transfer(db, i, o, gws)
-        for i, o in zip(res["transfers_in"], res["transfers_out"])
+        for o, i in pair_moves_by_position(res["transfers_out"], res["transfers_in"], pos)
+        if i is not None
     ]
     # compare to rolling / doing nothing
     res["compare"] = _compare_roll_vs_act(db, squad_ids, gw, res)

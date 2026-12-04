@@ -138,13 +138,17 @@ def analyse_player(signals: list[dict]) -> dict:
     posts = len(signals)
 
     # Group by primary statement. A signal with no origin_ref is an original
-    # take and stands as its own group.
+    # take — but one SOURCE with several takes (vd "Top 100 FPL" vừa bắt băng vừa
+    # sở hữu cao) is still one source and one vote. Grouping originals per post
+    # counted it twice: "3 nguồn độc lập" from two sources, and a double vote.
     groups: dict[str, list[dict]] = defaultdict(list)
     for i, s in enumerate(signals):
-        groups[s["origin_ref"] or f"__original__{i}"].append(s)
+        own = s.get("source_id") or s.get("source") or i
+        groups[s["origin_ref"] or f"__original__{own}"].append(s)
 
     independent = len(groups)
-    echoed = posts - independent
+    # echoes are relays of someone else's statement, not a source's own extra takes
+    echoed = sum(len(v) - 1 for k, v in groups.items() if not k.startswith("__original__"))
     origins_with_echo = [k for k, v in groups.items()
                          if len(v) > 1 and not k.startswith("__original__")]
 

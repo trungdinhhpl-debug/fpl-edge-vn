@@ -229,10 +229,14 @@ def player_detail(db: Session, player_id: int) -> dict | None:
     teams = team_lookup(db)
     base = player_public(p, teams.get(p.team_id))
 
-    # projections across the horizon
+    # Dự báo từ vòng SẮP TỚI trở đi. Engine chỉ xoá–ghi lại các vòng sắp tới,
+    # nên dòng của vòng đã qua vẫn nằm trong bảng (để chấm mô hình). Không lọc thì
+    # horizon[0] là GW1: đầu trang "xP vòng tới", kết luận "xP 5 vòng" và chatbot
+    # đều đọc dự báo GW1–5 suốt cả mùa.
     projs = db.scalars(
         select(PlayerProjection)
-        .where(PlayerProjection.player_id == player_id)
+        .where(PlayerProjection.player_id == player_id,
+               PlayerProjection.gameweek >= planning_start_gw(db))
         .order_by(PlayerProjection.gameweek)
     ).all()
     horizon = [

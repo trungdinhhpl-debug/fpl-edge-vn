@@ -132,8 +132,16 @@ def chip_windows(db: Session) -> list[dict]:
 
 
 def projection_horizon(db: Session) -> tuple[int, int] | None:
-    """(vòng nhỏ nhất, vòng lớn nhất) đang CÓ dự báo, hoặc None nếu chưa chạy."""
-    lo = db.scalar(select(PlayerProjection.gameweek).order_by(PlayerProjection.gameweek))
+    """(vòng nhỏ nhất, vòng lớn nhất) đang CÓ dự báo, hoặc None nếu chưa chạy.
+
+    Chỉ tính từ vòng sắp tới: dòng của vòng đã qua vẫn ở trong bảng (để chấm mô
+    hình), nên không lọc thì trang ghi "Tầm dự báo: GW1–21" khi đang ở GW14.
+    """
+    lo = db.scalar(
+        select(PlayerProjection.gameweek)
+        .where(PlayerProjection.gameweek >= planning_start_gw(db))
+        .order_by(PlayerProjection.gameweek)
+    )
     hi = db.scalar(
         select(PlayerProjection.gameweek).order_by(PlayerProjection.gameweek.desc())
     )

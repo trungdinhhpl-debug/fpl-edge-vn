@@ -73,9 +73,12 @@ def _load_ctx(db: Session, gws: list[int]) -> _Ctx:
         g.id: g.deadline_time
         for g in db.scalars(select(Gameweek).where(Gameweek.id.in_(gws))).all()
     }
-    injuries = {
-        r.player_id: r for r in db.scalars(select(InjuryReport)).all()
-    }
+    # Bản tin mới nhất CÒN HIỆU LỰC. Lấy bừa một dòng của mỗi người (như trước)
+    # dựng nhánh "nếu X chấn thương" cho cả người FPL đã ghi sẵn sàng 100%, kèm
+    # tin 75% từ hai tháng trước làm bằng chứng.
+    from app.services.news import live_injury_reports
+
+    injuries = live_injury_reports(db, players)
     return _Ctx(gws, xp, players, team_lookup(db), deadlines, injuries, GAME.max_free_transfers)
 
 
@@ -134,21 +137,10 @@ def _pair_moves(ctx: _Ctx, out_ids: list[int], in_ids: list[int]) -> list[dict]:
     is not legal FPL. Squad-composition constraints guarantee the multiset of
     positions matches, so pairing within a position is always possible.
     """
-    remaining = list(in_ids)
-    pairs = []
-    for o in out_ids:
-        o_type = ctx.players[o].element_type if o in ctx.players else None
-        match = next(
-            (i for i in remaining
-             if i in ctx.players and ctx.players[i].element_type == o_type),
-            None,
-        )
-        if match is None:
-            match = remaining[0] if remaining else None
-        if match is not None:
-            remaining.remove(match)
-        pairs.append({"out": o, "in": match})
-    return pairs
+    from app.services.common import pair_moves_by_position
+
+    pos = {pid: p.element_type for pid, p in ctx.players.items()}
+    return [{"out": o, "in": i} for o, i in pair_moves_by_position(out_ids, in_ids, pos)]
 
 
 def _label(ctx: _Ctx, pairs: list[dict]) -> str:

@@ -104,10 +104,14 @@ def test_repeat_fetch_collapses_but_a_development_becomes_history(db):
     Regression: ingestion inserted a row every run, so one suspension showed up
     three times in the feed and inflated the per-tier counts.
     """
-    pid = db.scalars(select(Player).where(Player.status == "a")).first().id
+    p = db.scalars(select(Player).where(Player.status == "a")).first()
+    pid = p.id
+    orig = (p.status, p.news)
     now = datetime.now(timezone.utc)
     made = []
     try:
+        # trạng thái hiện tại của cầu thủ khớp bản tin mới nhất (cùng lượt sync)
+        p.status, p.news = "i", "Hamstring injury - Unknown return date"
         for offset, news, chance in (
             (2, "Knock - 75% chance of playing", 75),   # oldest
             (1, "Knock - 75% chance of playing", 75),   # identical re-fetch
@@ -134,4 +138,53 @@ def test_repeat_fetch_collapses_but_a_development_becomes_history(db):
     finally:
         for r in made:
             db.delete(r)
+        p.status, p.news = orig
+        db.flush()
+
+
+def test_story_fpl_has_cleared_leaves_feed_and_decision_tree(db):
+    """FPL gỡ cờ (status 'a', news rỗng) mà sync không ghi dòng nào → bản tin cũ
+    không được đứng làm tin hiện tại. 04/12/2026: Janelt "Suspended until 31 Oct"
+    vẫn ở đầu cảnh báo kèm lời khuyên Bán; Kế hoạch dài hạn dựng nhánh "nếu
+    Gibbs-White chấn thương" từ tin 75% của tháng 10."""
+    from app.services.decision_tree import _load_ctx
+    from app.services.news import live_injury_reports
+
+    fit, flagged = db.scalars(select(Player).where(Player.status == "a").limit(2)).all()
+    orig = [(x.status, x.news) for x in (fit, flagged)]
+    now = datetime.now(timezone.utc)
+    made = []
+    try:
+        fit.status, fit.news = "a", ""                    # FPL đã gỡ cờ
+        flagged.status, flagged.news = "s", "Suspended until 14 Dec"
+        for pid, status, news, src in (
+            (fit.id, "s", "Suspended until 31 Oct", "FPL Official"),
+            (flagged.id, "s", "Suspended until 14 Dec", "FPL Official"),
+        ):
+            r = InjuryReport(player_id=pid, status=status, chance_of_playing=0,
+                             impact="Critical", confirmed=True, news=news,
+                             source_name=src, published_at=now - timedelta(days=40),
+                             fetched_at=now - timedelta(days=30))
+            db.add(r)
+            made.append(r)
+        db.flush()
+
+        feed_ids = {i["player_id"] for i in news_feed(db, limit=500)}
+        assert fit.id not in feed_ids
+        assert flagged.id in feed_ids
+
+        live = live_injury_reports(db)
+        assert fit.id not in live and live[flagged.id].news == "Suspended until 14 Dec"
+        ctx = _load_ctx(db, [1])
+        assert fit.id not in ctx.injuries and flagged.id in ctx.injuries
+
+        # nguồn khác FPL có thể đưa tin TRƯỚC khi FPL gắn cờ: không bị lọc
+        made[0].source_name = "Club press conference"
+        db.flush()
+        assert fit.id in {i["player_id"] for i in news_feed(db, limit=500)}
+    finally:
+        for r in made:
+            db.delete(r)
+        for x, (s, n) in zip((fit, flagged), orig):
+            x.status, x.news = s, n
         db.flush()

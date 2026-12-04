@@ -62,6 +62,28 @@ def next_gameweek(db: Session) -> Gameweek | None:
     ).first()
 
 
+def pair_moves_by_position(out_ids: list[int], in_ids: list[int],
+                           position_of: dict[int, int]) -> list[tuple[int, int | None]]:
+    """Ghép mỗi người bán với một người mua CÙNG vị trí.
+
+    Bộ giải trả về hai tập không thứ tự. Ghép theo chỉ số (zip) có thể in ra
+    "bán hậu vệ, mua tiền vệ" — một nước FPL không cho làm. Ràng buộc đội hình
+    bảo đảm số người mỗi vị trí khớp nhau, nên ghép trong từng vị trí luôn được.
+    """
+    remaining = list(in_ids)
+    pairs: list[tuple[int, int | None]] = []
+    for o in out_ids:
+        match = next((i for i in remaining
+                      if position_of.get(i) is not None
+                      and position_of.get(i) == position_of.get(o)), None)
+        if match is None and remaining:
+            match = remaining[0]
+        if match is not None:
+            remaining.remove(match)
+        pairs.append((o, match))
+    return pairs
+
+
 def planning_start_gw(db: Session) -> int:
     nxt = next_gameweek(db)
     return nxt.id if nxt else 1

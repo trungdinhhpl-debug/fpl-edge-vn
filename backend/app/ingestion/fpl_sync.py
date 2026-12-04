@@ -1228,10 +1228,15 @@ def sync_championship(db: Session) -> dict:
 
     teams = {t.id: t.name for t in db.scalars(select(Team)).all()}
     existing = {r.team_id: r for r in db.scalars(select(ChampionshipStats)).all()}
+    season = season_code(pl_year)
+    # Ngưỡng 6.000 phút chỉ đúng TRƯỚC mùa (Player.minutes còn là tổng mùa trước).
+    # Từ ~GW7 đội nào cũng vượt, nên không còn đội "mới lên hạng" nào và mỗi lượt
+    # sync ghi "error · 0 đội khớp" dù số liệu cũ vẫn đúng. Đội đã được nhận diện
+    # cho mùa này thì vẫn là đội mới lên hạng của mùa này.
+    promoted_ids |= {tid for tid, r in existing.items() if r.season == season}
 
     matched = 0
     now = datetime.now(timezone.utc)
-    season = season_code(pl_year)
     for s in stats:
         tid = match_team_id(s.name, teams)
         if tid is None or tid not in promoted_ids:

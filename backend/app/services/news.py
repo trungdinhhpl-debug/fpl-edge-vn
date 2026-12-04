@@ -15,6 +15,43 @@ from app.services.news_tiers import (
 )
 
 
+FPL_SOURCE_NAME = "FPL Official"     # khớp `ingestion/fpl_sync.sync_bootstrap`
+
+
+def _ts(r: InjuryReport) -> datetime:
+    return r.fetched_at or datetime.min.replace(tzinfo=timezone.utc)
+
+
+def report_is_resolved(r: InjuryReport, p: Player | None) -> bool:
+    """FPL đã gỡ cờ của cầu thủ, nhưng bản tin cũ vẫn là dòng mới nhất trong bảng.
+
+    Đồng bộ chỉ GHI khi cầu thủ đang bị gắn cờ. Lúc FPL gỡ cờ (status về 'a', news
+    rỗng) không có dòng nào được ghi thêm, nên bản tin cũ cứ đứng làm "tin hiện tại"
+    mãi. 04/12/2026: Janelt "Suspended until 31 Oct" vẫn ở đầu cảnh báo chấn
+    thương kèm lời khuyên Bán, trong khi FPL ghi sẵn sàng 100%. Trạng thái HIỆN TẠI
+    của cầu thủ (ghi cùng lượt sync) mới là thứ quyết định.
+
+    Chỉ áp cho tin từ FPL: nguồn khác có thể đưa tin trước khi FPL kịp gắn cờ.
+    """
+    if p is None or r.source_name != FPL_SOURCE_NAME:
+        return False
+    return (p.status or "a") == "a" and not (p.news or "").strip()
+
+
+def live_injury_reports(db: Session,
+                        players: dict[int, Player] | None = None) -> dict[int, InjuryReport]:
+    """Bản tin MỚI NHẤT còn hiệu lực của từng cầu thủ."""
+    if players is None:
+        players = {p.id: p for p in db.scalars(select(Player)).all()}
+    latest: dict[int, InjuryReport] = {}
+    for r in db.scalars(select(InjuryReport)).all():
+        prev = latest.get(r.player_id)
+        if prev is None or _ts(r) > _ts(prev):
+            latest[r.player_id] = r
+    return {pid: r for pid, r in latest.items()
+            if not report_is_resolved(r, players.get(pid))}
+
+
 def _news_context(db: Session) -> dict:
     """Inputs the minutes model needs, gathered once for the whole feed."""
     from app.models import Fixture, PlayerGameweekStat
@@ -54,8 +91,7 @@ def news_feed(db: Session, impact: str | None = None, tier: str | None = None,
     # week, "departed the club" the next. Showing both as live advice is wrong;
     # throwing the old one away loses the development. So: newest wins, the rest
     # become history.
-    reports.sort(key=lambda r: r.fetched_at or datetime.min.replace(tzinfo=timezone.utc),
-                 reverse=True)
+    reports.sort(key=_ts, reverse=True)
     current: dict[int, InjuryReport] = {}
     history: dict[int, list[dict]] = defaultdict(list)
     for r in reports:
@@ -76,7 +112,9 @@ def news_feed(db: Session, impact: str | None = None, tier: str | None = None,
             "published_at": iso_utc(r.published_at) if r.published_at else None,
             "fetched_at": iso_utc(r.fetched_at) if r.fetched_at else None,
         })
-    reports = list(current.values())
+    # Cầu thủ đã được FPL gỡ cờ: chuyện đã xong, không còn là tin hiện tại.
+    reports = [r for r in current.values()
+               if not report_is_resolved(r, players.get(r.player_id))]
     ctx = _news_context(db)
 
     # How many DISTINCT feeds carry the same player right now. With one feed

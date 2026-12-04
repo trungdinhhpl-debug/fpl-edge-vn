@@ -58,6 +58,22 @@ def test_original_takes_are_never_merged():
     assert a["consensus_pct"] == 100.0
 
 
+def test_one_source_with_several_takes_is_one_source():
+    """04/12/2026: "Top 100 FPL" vừa bắt băng vừa sở hữu cao Wirtz → trang ghi
+    "3 nguồn độc lập" từ hai nguồn, và nguồn đó được hai phiếu."""
+    a = analyse_player([
+        {**_sig("FPL model", "buy", 0.55), "source_id": 11},
+        {**_sig("Top 100", "captain", 0.72), "source_id": 12},
+        {**_sig("Top 100", "buy", 0.72), "source_id": 12},
+    ])
+    assert a["posts"] == 3
+    assert a["independent_sources"] == 2
+    assert a["echo_accounts"] == 0          # tự nói thêm không phải dẫn lại người khác
+    assert len(a["votes"]) == 2
+    top = next(v for v in a["votes"] if v["lead_source"] == "Top 100")
+    assert top["n_posts"] == 2
+
+
 def test_dissent_is_surfaced_not_averaged_away():
     a = analyse_player([
         _sig("A", "start", 0.8), _sig("B", "start", 0.8), _sig("C", "sell", 0.6),
