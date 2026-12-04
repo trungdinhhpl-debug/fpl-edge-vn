@@ -10,7 +10,7 @@ bao giờ hiện 0%. Nên mọi trường ở đây là `None` khi chưa biết,
 """
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -224,7 +224,12 @@ def source_status(db: Session, gw: int | None = None) -> dict:
             "đá, và vai trò cho chính những cầu thủ đã ra sân."
         )
 
-    n_odds = db.scalar(select(PlayerGoalOdds.id).limit(1))
+    # Kèo được lấy trong lượt `cli sync` của GitHub Actions — nơi có ODDS_API_KEY.
+    # Máy chủ web (Render) không cần key nên không có; suy "đã bật" từ key ở đây
+    # thì trang luôn ghi "chưa cấu hình ODDS_API_KEY" cạnh kèo lấy 22 giờ trước.
+    # Dữ liệu đã ghi mới là bằng chứng.
+    last_odds = db.scalar(select(func.max(PlayerGoalOdds.fetched_at)))
+    n_odds = db.scalar(select(PlayerGoalOdds.id).limit(1)) is not None
     cond = settings.odds_player_goals_condition
     return {
         "roles": role_table.status(),
@@ -243,8 +248,11 @@ def source_status(db: Session, gw: int | None = None) -> dict:
             ),
         },
         "market": {
-            "enabled": bool(settings.odds_api_key) and settings.odds_player_goals_enabled,
-            "has_rows": n_odds is not None,
+            "enabled": n_odds or (
+                bool(settings.odds_api_key) and settings.odds_player_goals_enabled
+            ),
+            "has_rows": n_odds,
+            "last_fetched": iso_utc(last_odds) if last_odds else None,
             "market_key": "player_goal_scorer_anytime",
             "condition": cond,
             "condition_label": gm.CONDITION_LABEL_VI.get(cond),

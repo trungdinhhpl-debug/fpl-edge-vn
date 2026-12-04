@@ -36,7 +36,7 @@ from sqlalchemy.orm import Session
 
 from app.cache import cache
 from app.config import settings
-from app.models import Gameweek, Player
+from app.models import Player
 from app.providers.fpl_client import FPLClient, FPLNotFound
 from app.services.common import planning_start_gw, player_public, projections_for_gw, team_lookup
 
@@ -53,11 +53,14 @@ def _latest_public_gameweek(db: Session) -> int | None:
     """Vòng gần nhất mà đội hình người khác đã được FPL mở.
 
     Mốc là vòng KẾT THÚC, không phải hạn chót đã qua: từ 2026/27 FPL giữ kín
-    đội hình cho tới khi vòng đấu xong (xem `ingestion/team_import.py`).
+    đội hình cho tới khi vòng đấu xong (xem `ingestion/team_import.py`). Hỏi thẳng
+    FPL vòng nào đã chốt (như trang tiên tri): cờ trong DB chỉ đổi khi sync chạy,
+    nên có lúc trễ cả buổi so với lúc FPL mở đội hình.
     """
-    return db.scalar(
-        select(Gameweek.id).where(Gameweek.finished.is_(True)).order_by(Gameweek.id.desc())
-    )
+    from app.services.oracle import round_state
+
+    finished = round_state(db).finished
+    return max(finished) if finished else None
 
 
 def _fetch_rival_picks(league_id: int, gw: int, top_n: int) -> dict:
@@ -118,14 +121,19 @@ def _fetch_rival_picks(league_id: int, gw: int, top_n: int) -> dict:
 
 
 def _my_multipliers(entry_id: int | None, squad_ids: list[int] | None,
-                    gw: int) -> tuple[dict[int, float], str]:
-    """Hệ số của CHÍNH BẠN, và nói rõ con số đó lấy từ đâu.
+                    gw: int) -> tuple[dict[int, float], str, str | None]:
+    """Hệ số của CHÍNH BẠN, nói rõ con số đó lấy từ đâu, và lỗi nếu có.
 
     Nhập Team ID thì đọc được đội hình thật (ai đá chính, ai bắt băng). Chỉ dán
     15 id thì không có thông tin đó, nên coi cả 15 là đá chính — điều này thổi
     phồng phần "tôi có" của bạn so với EO, và payload phải nói ra thay vì lặng lẽ
     trộn hai loại số vào một phép trừ.
+
+    Team ID đọc không được thì NÓI RA. Trước đây lỗi bị nuốt, và trang báo "chưa
+    có đội của bạn" như thể người dùng quên nhập — trong khi họ đã nhập, chỉ là
+    sai số (vd ô tự điền cộng thêm số gõ tay thành 12 chữ số).
     """
+    error = None
     if entry_id:
         try:
             with FPLClient() as client:
@@ -133,12 +141,16 @@ def _my_multipliers(entry_id: int | None, squad_ids: list[int] | None,
             mults = {p["element"]: float(p.get("multiplier", 0))
                      for p in picks.get("picks", [])}
             if mults:
-                return mults, "picks"
-        except Exception:
-            pass
+                return mults, "picks", None
+            error = f"Team ID {entry_id} không có đội hình ở vòng {gw}."
+        except FPLNotFound:
+            error = (f"FPL không có đội nào mang Team ID {entry_id} ở vòng {gw} — "
+                     f"kiểm lại số trong URL trang Points của bạn.")
+        except Exception as exc:  # noqa: BLE001 — lỗi mạng: nói ra, không đoán
+            error = f"Không đọc được đội của Team ID {entry_id} từ FPL ({type(exc).__name__})."
     if squad_ids:
-        return {pid: 1.0 for pid in squad_ids}, "squad_ids"
-    return {}, "none"
+        return {pid: 1.0 for pid in squad_ids}, "squad_ids", error
+    return {}, ("entry_failed" if error else "none"), error
 
 
 def league_analysis(db: Session, league_id: int, squad_ids: list[int] | None = None,
@@ -193,7 +205,7 @@ def league_analysis(db: Session, league_id: int, squad_ids: list[int] | None = N
             if m >= 2:
                 cap_count[pid] += 1
 
-    my_mult, my_source = _my_multipliers(entry_id, squad_ids, gw)
+    my_mult, my_source, my_error = _my_multipliers(entry_id, squad_ids, gw)
 
     teams = team_lookup(db)
     players = {p.id: p for p in db.scalars(select(Player)).all()}
@@ -246,6 +258,7 @@ def league_analysis(db: Session, league_id: int, squad_ids: list[int] | None = N
         "n_rivals": n,
         "failed": data["failed"],
         "my_squad_source": my_source,
+        "my_squad_error": my_error,
         "has_my_squad": bool(my_mult),
         # Ba danh sách dưới là các LÁT CẮT theo ngưỡng, nên có người rơi ra khỏi
         # cả ba: ai cũng sở hữu nhưng ai cũng để dự bị thì EO = 0 mà sở hữu =
@@ -258,11 +271,12 @@ def league_analysis(db: Session, league_id: int, squad_ids: list[int] | None = N
         "exposure_xp": exposure,
         "upside_xp": upside,
         "net_rank_edge": round(upside + exposure, 2),
-        "notes": _notes(gw, next_gw, n, my_source, data["failed"]),
+        "notes": _notes(gw, next_gw, n, my_source, data["failed"], my_error),
     }
 
 
-def _notes(gw: int, next_gw: int, n: int, my_source: str, failed: list) -> list[str]:
+def _notes(gw: int, next_gw: int, n: int, my_source: str, failed: list,
+           my_error: str | None = None) -> list[str]:
     out = [
         f"EO đếm trên đội hình THẬT của {n} đối thủ ở vòng {gw} — không phải mô "
         f"hình, nhưng cũng không phải đội hình họ sẽ dùng ở vòng {next_gw}: FPL "
@@ -279,6 +293,8 @@ def _notes(gw: int, next_gw: int, n: int, my_source: str, failed: list) -> list[
             "đang coi cả 15 là đá chính, tức phần 'tôi có' bị tính cao hơn thực tế. "
             "Nhập Team ID để đo đúng."
         )
+    elif my_source == "entry_failed":
+        out.append(f"{my_error} Đang chỉ hiện template của giải, chưa so sánh với đội bạn.")
     elif my_source == "none":
         out.append("Chưa có đội của bạn: chỉ hiện template của giải, không so sánh được.")
     if failed:

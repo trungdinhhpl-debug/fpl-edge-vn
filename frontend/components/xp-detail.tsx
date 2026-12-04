@@ -281,7 +281,7 @@ function SourceStatus({ s }: { s: any }) {
         ? `${s.market?.has_rows ? "đã có dữ liệu" : "chưa có dòng nào"} · ${
             s.market?.condition_label ?? ""
           }`
-        : "chưa cấu hình ODDS_API_KEY hoặc đã tắt",
+        : "chưa lượt đồng bộ nào lấy được kèo ghi bàn",
       needs: s.market?.needs,
     },
   ];

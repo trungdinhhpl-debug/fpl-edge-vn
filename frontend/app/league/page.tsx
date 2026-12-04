@@ -83,6 +83,11 @@ export default function LeaguePage() {
 
       {data?.available && (
         <>
+          {data.my_squad_error && (
+            <p className="rounded-md border border-caution/40 bg-caution/10 px-3 py-2 text-sm text-caution">
+              {data.my_squad_error}
+            </p>
+          )}
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <Stat label="Giải" value={data.league_name ?? "—"} />
             <Stat label="Đối thủ đã đọc" value={data.n_rivals} />
@@ -145,7 +150,11 @@ export default function LeaguePage() {
                     </span>
                   </div>
                 )) : <p className="text-sm text-muted-foreground">
-                  {data.has_my_squad ? "Đội của bạn đang trùng template của giải." : "Nhập Team ID để so sánh."}
+                  {data.has_my_squad
+                    ? "Đội của bạn đang trùng template của giải."
+                    : data.my_squad_error
+                      ? "Chưa đọc được đội của bạn — xem lỗi phía trên."
+                      : "Nhập Team ID để so sánh."}
                 </p>}
               </CardContent>
             </Card>

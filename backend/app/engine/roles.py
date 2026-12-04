@@ -230,7 +230,15 @@ def load_roles(players: list, path: str | None = None, db=None) -> RoleTable:
     merged = dict(db_table.by_player)
     merged.update(json_table.by_player)      # khai tay đè lên nguồn tự động
     overridden = len(set(db_table.by_player) & set(json_table.by_player))
-    parts = [t.detail for t in (db_table, json_table) if t.detail]
+    # Không khai tệp JSON là chuyện bình thường khi nguồn tự động đã có vai trò.
+    # Đừng in "PLAYER_ROLES_JSON chưa được đặt — phần điều chỉnh theo vị trí tắt"
+    # cạnh 350 vai trò đang được dùng: phần điều chỉnh KHÔNG tắt.
+    from app.config import settings
+
+    json_unset = not (settings.player_roles_json if path is None else path)
+    show_json = bool(json_table.detail) and not (json_unset and db_table.by_player)
+    parts = [t.detail for t, show in ((db_table, True), (json_table, show_json))
+             if show and t.detail]
     if overridden:
         parts.append(f"{overridden} cầu thủ được khai tay đè lên nguồn tự động")
     sources = [t.source for t in (db_table, json_table) if t.source and t.by_player]

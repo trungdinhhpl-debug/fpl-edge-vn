@@ -57,6 +57,7 @@ class Metric:
     unlock: str = ""
     better: str = "high"        # high | low — hướng nào là tốt hơn
     note: str = ""
+    display: str = ""           # số đã định dạng cho người đọc, nếu cần
 
     def as_dict(self) -> dict:
         return {
@@ -67,6 +68,7 @@ class Metric:
             "unlock": self.unlock,
             "better": self.better,
             "note": self.note,
+            "display": self.display,
         }
 
 
@@ -949,6 +951,7 @@ def _captain_metric(cap: dict) -> dict:
             value=ev["hit_rate"],
             n=ev["n"],
             status="ok",
+            display=f"{ev['hit_rate']:.0%}",
             note=(
                 f"Bảng EV. Người hay nhất nằm trong nhóm đầu: "
                 f"{ev['top_n_hit_rate']:.0%}."
@@ -968,61 +971,103 @@ def _captain_metric(cap: dict) -> dict:
 
 
 def decision_metrics(db: Session) -> dict:
-    """Sáu chỉ số chất lượng QUYẾT ĐỊNH — cần khuyến nghị đã lưu + kết quả thật."""
+    """Sáu chỉ số chất lượng QUYẾT ĐỊNH — khuyến nghị đã lưu, chấm bằng điểm thật.
+
+    Phần chấm nằm ở `services/decision_grading.py`. Ở đây chỉ dựng ô: có số thì
+    kèm cỡ mẫu và từng khuyến nghị đã chấm; chưa có thì nói đúng lý do và mốc
+    cụ thể ("sớm nhất chấm được khi GW14 kết thúc"), không phải một câu chung chung.
+    """
     from app.models import OptimizationRun
+    from app.services.decision_grading import (
+        WILDCARD_WINDOW,
+        grade_all,
+        pending_reason,
+    )
 
     cap = captain_hit_rate(db)
-    runs = db.scalars(select(OptimizationRun)).all()
+    runs = db.scalars(select(OptimizationRun.kind)).all()
     by_kind: dict[str, int] = {}
-    for r in runs:
-        by_kind[r.kind] = by_kind.get(r.kind, 0) + 1
+    for kind in runs:
+        by_kind[kind] = by_kind.get(kind, 0) + 1
 
-    finished = db.scalars(
-        select(Gameweek).where(Gameweek.finished.is_(True))
-    ).all()
-    n_finished = len(finished)
+    finished = set(db.scalars(
+        select(Gameweek.id).where(Gameweek.finished.is_(True))
+    ).all())
+    reports = grade_all(db)
 
-    def blocked(label: str, kind: str, what: str, better: str = "high") -> Metric:
-        have = by_kind.get(kind, 0)
-        if n_finished == 0:
-            why = (
-                f"Chưa vòng nào kết thúc nên chưa có kết quả để chấm. Ngoài ra cần "
-                f"khuyến nghị `{kind}` đã lưu trước deadline (hiện {have})."
-            )
-        elif have == 0:
-            why = (
-                f"Chưa có khuyến nghị `{kind}` nào được lưu. {what} Mỗi lần bạn chạy "
-                f"nó, hệ thống lưu vào `optimization_runs` và vòng sau chấm được."
-            )
-        else:
-            why = (
-                f"Có {have} khuyến nghị `{kind}` đã lưu nhưng chưa cái nào rơi vào "
-                f"vòng đã kết thúc."
-            )
-        return Metric(label=label, status="no_data", unlock=why, better=better)
+    def small(n: int) -> str:
+        return (" Mẫu còn nhỏ — đọc như giai thoại, chưa phải bằng chứng."
+                if n < 10 else "")
 
+    def details(items) -> list[dict]:
+        return [g.as_dict() for g in sorted(items, key=lambda g: -g.gw)[:8]]
+
+    # --- chuyển nhượng -------------------------------------------------------
+    tr = reports["next_gw"]
+    moves = [g for g in tr.graded if not g.extra.get("roll")]
+    rolls = len(tr.graded) - len(moves)
+    tr_why = pending_reason(tr, finished, "Cần chạy tối ưu chuyển nhượng ở trang Đội của tôi.")
+    if tr.graded and not moves:
+        tr_why = (f"{rolls} khuyến nghị đã chấm đều là giữ nguyên đội — chưa có "
+                  f"chuyển nhượng nào để chấm. " + tr_why)
+    if moves:
+        nets = [g.value for g in moves]
+        total = sum(nets)
+        mean_net = total / len(nets)
+        net_metric = Metric(
+            label="Điểm ròng", value=mean_net, n=len(nets), status="ok",
+            display=f"{mean_net:+.1f} điểm/lần",
+            note=(f"Tổng {total:+.0f} điểm qua {len(nets)} khuyến nghị có chuyển "
+                  f"nhượng" + (f"; {rolls} lần khuyên giữ nguyên không tính" if rolls else "")
+                  + "." + small(len(nets))),
+        )
+        wins = sum(1 for v in nets if v > 0)
+        ties = sum(1 for v in nets if v == 0)
+        rate_metric = Metric(
+            label="Tỷ lệ", value=wins / len(nets), n=len(nets), status="ok",
+            display=f"{wins / len(nets):.0%}",
+            note=(f"{wins}/{len(nets)} lần hơn giữ nguyên"
+                  + (f", {ties} lần hoà" if ties else "") + "." + small(len(nets))),
+        )
+    else:
+        net_metric = Metric(label="Điểm ròng", status="no_data", unlock=tr_why)
+        rate_metric = Metric(label="Tỷ lệ", status="no_data", unlock=tr_why)
+
+    # --- Free Hit / Wildcard: hơn mốc trung bình FPL ---------------------------
+    def vs_average(rep, label: str, how: str, unit: str) -> Metric:
+        if not rep.graded:
+            return Metric(label=label, status="no_data",
+                          unlock=pending_reason(rep, finished, how))
+        gains = [g.value for g in rep.graded]
+        mean_gain = sum(gains) / len(gains)
+        beat = sum(1 for v in gains if v > 0)
+        return Metric(
+            label=label, value=mean_gain, n=len(gains), status="ok",
+            display=f"{mean_gain:+.1f} điểm{unit}",
+            note=(f"Hơn trung bình FPL {beat}/{len(gains)} lần." + small(len(gains))),
+        )
+
+    fh = reports["free_hit"]
+    wc = reports["wildcard"]
     rows = [
         {
             "metric": "Điểm transfer ròng sau hit",
             "explain": (
-                "Tổng điểm mà cầu thủ vào ghi thêm so với cầu thủ ra, TRỪ 4 điểm mỗi "
-                "hit. Số dương nghĩa là chuyển nhượng đã bù được phí."
+                "Điểm thật của cầu thủ vào trừ cầu thủ ra ở đúng vòng được khuyên, "
+                "TRỪ 4 điểm mỗi hit. Số dương nghĩa là chuyển nhượng đã bù được phí. "
+                "Chỉ chấm khuyến nghị lưu trước deadline; bấm nhiều lần cùng một đội "
+                "ra cùng một khuyến nghị tính là một."
             ),
-            "result": blocked(
-                "Điểm ròng", "next_gw",
-                "Cần chạy tối ưu chuyển nhượng ở trang Đội của tôi.",
-            ).as_dict(),
+            "result": net_metric.as_dict(),
+            "details": details(moves),
         },
         {
             "metric": "Tỷ lệ transfer tốt hơn roll",
             "explain": (
                 "Bao nhiêu phần trăm khuyến nghị chuyển nhượng thật sự hơn việc GIỮ "
-                "NGUYÊN đội và cất free transfer."
+                "NGUYÊN đội và cất free transfer — tức điểm ròng sau hit lớn hơn 0."
             ),
-            "result": blocked(
-                "Tỷ lệ", "next_gw",
-                "Cần chạy tối ưu chuyển nhượng ở trang Đội của tôi.",
-            ).as_dict(),
+            "result": rate_metric.as_dict(),
         },
         {
             "metric": "Captain top pick hit rate",
@@ -1042,23 +1087,33 @@ def decision_metrics(db: Session) -> dict:
         {
             "metric": "Điểm Free Hit tăng thêm",
             "explain": (
-                "Điểm đội Free Hit được đề xuất, trừ điểm đội thật của bạn ở đúng vòng đó."
+                "Điểm thật của đội Free Hit được đề xuất (có thay người tự động và băng "
+                "đội phó như luật FPL), trừ điểm TRUNG BÌNH của mọi người chơi FPL ở "
+                "đúng vòng đó. Không trừ đội của bạn: Free Hit Lab không nhận đội hình "
+                "của bạn, nên con số đó không có trong dữ liệu."
             ),
-            "result": blocked(
-                "Điểm tăng thêm", "free_hit",
-                "Cần chạy Free Hit Lab cho vòng bạn định dùng chip.",
+            "result": vs_average(
+                fh, "Điểm tăng thêm",
+                "Cần chạy Free Hit Lab cho vòng bạn định dùng chip.", "",
             ).as_dict(),
+            "details": details(fh.graded),
         },
         {
-            "metric": "Wildcard gain sau 5 vòng",
+            "metric": f"Wildcard gain sau {WILDCARD_WINDOW} vòng",
             "explain": (
-                "Tổng điểm đội Wildcard được đề xuất trừ đội thật, tính trên 5 vòng "
-                "sau khi dùng chip."
+                f"Tổng điểm thật của đội Wildcard được đề xuất qua {WILDCARD_WINDOW} "
+                f"vòng kể từ vòng dùng chip, trừ tổng điểm trung bình FPL các vòng đó. "
+                f"Đội đứng yên, không chuyển nhượng; vòng đầu dùng đúng đội hình đã "
+                f"khuyên, các vòng sau xếp XI + băng theo xP đã đóng băng trước deadline "
+                f"vòng đó. Mốc là trung bình FPL vì công cụ Wildcard không nhận đội cũ "
+                f"của bạn."
             ),
-            "result": blocked(
-                "Gain 5 vòng", "wildcard",
+            "result": vs_average(
+                wc, f"Gain {WILDCARD_WINDOW} vòng",
                 "Cần chạy tối ưu Wildcard cho vòng bạn định dùng chip.",
+                f"/{WILDCARD_WINDOW} vòng",
             ).as_dict(),
+            "details": details(wc.graded),
         },
         {
             "metric": "Bench order points gained",
@@ -1070,8 +1125,8 @@ def decision_metrics(db: Session) -> dict:
                 label="Điểm thu được",
                 status="no_data",
                 unlock=(
-                    "Cần lưu thứ tự ghế dự bị đề xuất trước deadline, và cần dữ liệu "
-                    "autosub thật của vòng đó. Cả hai hiện đều chưa lưu."
+                    "Cần thứ tự ghế dự bị BẠN thật sự đặt lúc deadline để so với "
+                    "thứ tự được đề xuất — dữ liệu đó chưa được lưu."
                 ),
             ).as_dict(),
         },
@@ -1079,7 +1134,8 @@ def decision_metrics(db: Session) -> dict:
     return {
         "rows": rows,
         "runs_archived": by_kind,
-        "gameweeks_finished": n_finished,
+        "runs_graded": {k: len(r.graded) for k, r in reports.items()},
+        "gameweeks_finished": len(finished),
         "captain_picks_archived": cap.get("picks_archived", 0),
         "captain_pool": cap.get("comparison_pool", ""),
     }

@@ -261,6 +261,22 @@ export default function PerformancePage() {
                           ))}
                         </div>
                       )}
+                      {/* Từng khuyến nghị đã chấm — để con số trung bình kiểm lại được. */}
+                      {row.details?.length > 0 && (
+                        <ul className="mt-2 space-y-0.5 text-xs text-muted-foreground">
+                          {row.details.map((d: any, i: number) => (
+                            <li key={i}>
+                              GW{d.gw} · {d.label}:{" "}
+                              <b className={`tabular-nums ${d.value > 0 ? "text-positive" : d.value < 0 ? "text-danger" : "text-foreground"}`}>
+                                {d.value > 0 ? "+" : ""}{d.value}
+                              </b>
+                            </li>
+                          ))}
+                          {row.result?.n > row.details.length && (
+                            <li>… và {row.result.n - row.details.length} khuyến nghị khác đã chấm.</li>
+                          )}
+                        </ul>
+                      )}
                     </td>
                     <Cell c={row.result} />
                   </tr>
@@ -324,10 +340,11 @@ function Cell({ c }: { c: any }) {
   if (c.status === "ok") {
     return (
       <td className="px-4 py-3">
-        <div className="font-semibold tabular-nums text-foreground">{c.value}</div>
+        <div className="font-semibold tabular-nums text-foreground">{c.display || c.value}</div>
         <div className="text-xs text-muted-foreground">
           n = {c.n} · {c.better === "low" ? "thấp hơn là tốt" : "cao hơn là tốt"}
         </div>
+        {c.note && <div className="mt-0.5 max-w-xs text-xs text-muted-foreground">{c.note}</div>}
       </td>
     );
   }

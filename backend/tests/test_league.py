@@ -123,3 +123,34 @@ def test_measured_and_projected_gameweeks_are_reported_separately(db, monkeypatc
     res = lg.league_analysis(db, 123)
     assert res["measured_gameweek"] < res["projection_gameweek"]
     assert res["n_rivals"] == 1
+
+
+def test_wrong_team_id_is_reported_not_silently_dropped(db, monkeypatch):
+    """04/12/2026: ô Team ID tự điền + gõ thêm thành 12 chữ số → trang báo "chưa
+    có đội của bạn" như thể người dùng chưa nhập."""
+    from app.providers.fpl_client import FPLNotFound
+
+    pids = _ids(db)
+    monkeypatch.setattr(lg, "_latest_public_gameweek", lambda _db: 1)
+    monkeypatch.setattr(lg, "_fetch_rival_picks", lambda *a, **k: _rivals([{pids[0]: 1}]))
+
+    class NotFoundClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def entry_picks(self, entry_id, gw):
+            raise FPLNotFound(f"/entry/{entry_id}/event/{gw}/picks/")
+
+    monkeypatch.setattr(lg, "FPLClient", NotFoundClient)
+    res = lg.league_analysis(db, 123, entry_id=799349799349)
+    assert res["my_squad_source"] == "entry_failed"
+    assert "799349799349" in res["my_squad_error"]
+    assert any("799349799349" in n for n in res["notes"])
+    assert not any(n.startswith("Chưa có đội của bạn") for n in res["notes"])
+
+    # không nhập gì thì vẫn là "chưa có đội", không có lỗi
+    res = lg.league_analysis(db, 123)
+    assert res["my_squad_source"] == "none" and res["my_squad_error"] is None

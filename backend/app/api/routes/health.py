@@ -84,7 +84,9 @@ def model_health(db: Session = Depends(get_db)) -> dict:
             ),
         },
         "market_odds": {
-            "enabled": bool(settings.odds_api_key),
+            # Kèo được lấy trong lượt đồng bộ (GitHub Actions), không phải trên máy
+            # chủ web — nên "bật" suy từ dữ liệu đã ghi, không từ khoá của máy này.
+            "enabled": n_odds > 0 or bool(settings.odds_api_key),
             "fixtures_covered": n_odds,
             "gameweeks": odds_gws,
             "market_weight": settings.odds_market_weight,
