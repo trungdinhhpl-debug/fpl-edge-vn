@@ -10,7 +10,11 @@ Giữ nguyên ba điều:
 import pytest
 from sqlalchemy import select
 
-from app.services.oracle import luck_table
+from app.services import oracle
+from app.services.oracle import luck_table, round_state
+
+# bản thật — conftest thay `oracle.fpl_round_status` bằng bản không gọi mạng
+_real_fpl_round_status = oracle.fpl_round_status
 
 
 def _fx(mins, extra=None):
@@ -134,6 +138,107 @@ def test_luck_table_window_takes_latest_finished(db):
         assert out["in_progress_gameweek"] is None
     finally:
         db.rollback()
+
+
+def _stale_db(db):
+    """DB như lúc chưa sync: vòng 1–3 chốt, vòng 4 đang là vòng hiện tại, chưa chốt."""
+    from app.models import Gameweek
+
+    for g in db.scalars(select(Gameweek)).all():
+        g.finished, g.data_checked, g.is_current = False, False, False
+    for i in (1, 2, 3):
+        g = db.get(Gameweek, i)
+        g.finished, g.data_checked = True, True
+    db.get(Gameweek, 4).is_current = True
+    db.flush()
+
+
+def test_luck_table_takes_round_fpl_closed_before_sync(db):
+    """FPL đã chốt vòng 4 mà DB chưa sync: bảng phải có vòng 4 ngay."""
+    try:
+        _stale_db(db)
+        seen = []
+
+        def fake_live(gw, cacheable):
+            seen.append((gw, cacheable))
+            return {}
+
+        def fpl():
+            return {4: {"finished": True, "data_checked": True, "is_current": True},
+                    5: {"finished": False, "data_checked": False, "is_current": False}}
+
+        out = luck_table(db, last=1, live=fake_live, status=fpl)
+        assert out["gameweeks"] == [4]
+        assert seen == [(4, True)]          # FPL đã soát → được cache
+        assert out["in_progress_gameweek"] is None
+
+        # không hỏi được FPL → như cũ, theo DB
+        seen.clear()
+        out = luck_table(db, last=1, live=fake_live, status=lambda: None)
+        assert out["gameweeks"] == [3]
+        assert out["in_progress_gameweek"] == 4
+    finally:
+        db.rollback()
+
+
+def test_round_state_merges_fpl_without_dropping_db_rounds(db):
+    try:
+        _stale_db(db)
+        rs = round_state(db, status=lambda: {
+            3: {"finished": False, "data_checked": False, "is_current": False},
+            4: {"finished": True, "data_checked": False, "is_current": False},
+            5: {"finished": False, "data_checked": False, "is_current": True},
+        })
+        # vòng 3 FPL trả thiếu cờ vẫn giữ; vòng 4 chốt nhưng chưa soát → không cache
+        assert rs.finished == {1: True, 2: True, 3: True, 4: False}
+        assert rs.current == 5                # FPL đã sang vòng 5, DB còn ghi vòng 4
+        assert rs.deadlines[4] is not None
+    finally:
+        db.rollback()
+
+
+def test_fpl_round_status_parses_caches_and_survives_errors(monkeypatch):
+    import app.providers.fpl_client as fc
+
+    calls = []
+
+    class FakeClient:
+        fail = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def bootstrap_static(self):
+            calls.append(1)
+            if FakeClient.fail:
+                raise RuntimeError("FPL 503")
+            return {"events": [
+                {"id": 13, "finished": True, "data_checked": True, "is_current": True},
+                {"id": 14, "finished": False, "data_checked": False, "is_next": True},
+            ]}
+
+    monkeypatch.setattr(fc, "FPLClient", FakeClient)
+    monkeypatch.setattr(oracle, "_ROUND_STATUS_CACHE", {})
+    clock = [1000.0]
+    monkeypatch.setattr(oracle.time, "monotonic", lambda: clock[0])
+
+    st = _real_fpl_round_status()
+    assert st == {13: {"finished": True, "data_checked": True, "is_current": True},
+                  14: {"finished": False, "data_checked": False, "is_current": False}}
+    clock[0] += 10
+    assert _real_fpl_round_status() == st and len(calls) == 1      # trong TTL: cache
+
+    clock[0] += oracle.ROUND_STATUS_TTL_SECONDS
+    FakeClient.fail = True
+    assert _real_fpl_round_status() is None                       # lỗi → None, rơi về DB
+    clock[0] += 10
+    assert _real_fpl_round_status() is None and len(calls) == 2    # lỗi cũng nghỉ một lúc
+    clock[0] += oracle.ROUND_STATUS_RETRY_SECONDS
+    FakeClient.fail = False
+    assert _real_fpl_round_status() == st and len(calls) == 3
 
 
 def test_snapshot_rows_only_finished_gameweeks(db):

@@ -26,8 +26,10 @@ from __future__ import annotations
 import logging
 import math
 import statistics
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -216,6 +218,83 @@ def fetch_live(gameweek: int, cacheable: bool) -> dict[int, dict]:
     return out
 
 
+# ------------------------------------------------------- vòng nào đã chốt ----
+# Cờ `finished` trong DB chỉ đổi khi GitHub Actions chạy `cli sync` (cách nhau tới
+# ~8 giờ), nên có lúc FPL đã chốt điểm cả vòng mà trang vẫn báo "đang đá dở" và
+# bảng thiếu vòng đó. Trang này vốn lấy số liệu sau trận thẳng từ FPL, nên hỏi luôn
+# FPL vòng nào đã chốt; hỏi không được thì dùng DB như cũ.
+ROUND_STATUS_TTL_SECONDS = 300.0
+ROUND_STATUS_RETRY_SECONDS = 60.0     # FPL lỗi: đừng hỏi lại ở mọi lượt tải trang
+_ROUND_STATUS_CACHE: dict[str, object] = {}
+
+RoundStatus = dict[int, dict[str, bool]]
+
+
+def fpl_round_status() -> RoundStatus | None:
+    """{gw: {"finished", "data_checked", "is_current"}} từ bootstrap-static của FPL.
+
+    None khi không hỏi được — người gọi rơi về DB.
+    """
+    now = time.monotonic()
+    at = _ROUND_STATUS_CACHE.get("at")
+    if at is not None:
+        value = _ROUND_STATUS_CACHE.get("value")
+        ttl = ROUND_STATUS_TTL_SECONDS if value is not None else ROUND_STATUS_RETRY_SECONDS
+        if now - float(at) < ttl:
+            return value  # type: ignore[return-value]
+    from app.providers.fpl_client import FPLClient
+
+    out: RoundStatus | None
+    try:
+        with FPLClient() as client:
+            events = client.bootstrap_static().get("events") or []
+        out = {
+            int(e["id"]): {
+                "finished": bool(e.get("finished")),
+                "data_checked": bool(e.get("data_checked")),
+                "is_current": bool(e.get("is_current")),
+            }
+            for e in events if e.get("id") is not None
+        } or None
+    except Exception as exc:              # FPL hỏng không được kéo sập trang
+        log.warning("Không hỏi được FPL vòng nào đã chốt, dùng DB: %s", exc)
+        out = None
+    _ROUND_STATUS_CACHE.update(at=now, value=out)
+    return out
+
+
+@dataclass(frozen=True)
+class RoundState:
+    finished: dict[int, bool]                 # vòng đã chốt → FPL đã soát số liệu chưa
+    deadlines: dict[int, datetime | None]
+    current: int | None
+
+
+def round_state(db: Session,
+                status: Callable[[], RoundStatus | None] | None = None) -> RoundState:
+    """Vòng nào đã chốt, vòng nào đang đá: DB, cộng thêm FPL nếu hỏi được.
+
+    Chỉ CỘNG cờ đã chốt của FPL vào DB, không bao giờ gỡ — một lần FPL trả thiếu
+    không làm mất vòng đã có trên trang.
+    """
+    gws = db.scalars(select(Gameweek)).all()
+    finished = {g.id: bool(g.data_checked) for g in gws if g.finished}
+    current = next((g.id for g in gws if g.is_current), None)
+    fpl = (status or fpl_round_status)()
+    if fpl:
+        for gid, st in fpl.items():
+            if st.get("finished"):
+                finished[gid] = finished.get(gid, False) or bool(st.get("data_checked"))
+        fpl_current = [gid for gid, st in fpl.items() if st.get("is_current")]
+        if fpl_current:
+            current = max(fpl_current)
+    return RoundState(
+        finished=finished,
+        deadlines={g.id: g.deadline_time for g in gws},
+        current=current,
+    )
+
+
 # ------------------------------------------------------------------ báo cáo ----
 @dataclass
 class _Row:
@@ -302,23 +381,20 @@ def _r(x: float | None, nd: int = 4) -> float | None:
 
 
 def oracle_report(db: Session,
-                  live: Callable[[int, bool], dict[int, dict]] | None = None) -> dict:
+                  live: Callable[[int, bool], dict[int, dict]] | None = None,
+                  status: Callable[[], RoundStatus | None] | None = None) -> dict:
     """Dữ liệu cho trang Siêu tiên tri."""
     from app import scoring
 
     live = live or fetch_live
     season = scoring.SEASON
-    gws = {
-        g.id: g for g in db.scalars(
-            select(Gameweek).where(Gameweek.finished.is_(True))
-        ).all()
-    }
+    checked = round_state(db, status).finished
     positions = dict(db.execute(select(Player.id, Player.element_type)).all())
 
     snaps = db.scalars(
         select(ProjectionSnapshot).where(
             ProjectionSnapshot.season == season,
-            ProjectionSnapshot.gameweek.in_(list(gws) or [-1]),
+            ProjectionSnapshot.gameweek.in_(list(checked) or [-1]),
         )
     ).all()
 
@@ -331,7 +407,7 @@ def oracle_report(db: Session,
 
     for gw in sorted(by_gw):
         try:
-            data = live(gw, bool(gws[gw].data_checked))
+            data = live(gw, checked[gw])
         except Exception as exc:          # một vòng hỏng không được kéo sập cả trang
             log.warning("Không lấy được /event/%s/live/: %s", gw, exc)
             failed.append(gw)
@@ -548,7 +624,8 @@ def _bias_block(rows: list[dict]) -> dict:
 
 
 def diagnostics(db: Session,
-                live: Callable[[int, bool], dict[int, dict]] | None = None) -> dict:
+                live: Callable[[int, bool], dict[int, dict]] | None = None,
+                status: Callable[[], RoundStatus | None] | None = None) -> dict:
     """Ba phép đo để chọn cải tiến cho vòng tới — trên dự báo ĐÃ ĐÓNG BĂNG.
 
     1. Độ tươi: bản chụp cuối cách deadline bao lâu (cron 6 tiếng → tin cuối tuần
@@ -566,16 +643,13 @@ def diagnostics(db: Session,
 
     live = live or fetch_live
     season = scoring.SEASON
-    gws = {
-        g.id: g for g in db.scalars(
-            select(Gameweek).where(Gameweek.finished.is_(True))
-        ).all()
-    }
+    rs = round_state(db, status)
+    checked = rs.finished
     positions = dict(db.execute(select(Player.id, Player.element_type)).all())
     snaps = db.scalars(
         select(ProjectionSnapshot).where(
             ProjectionSnapshot.season == season,
-            ProjectionSnapshot.gameweek.in_(list(gws) or [-1]),
+            ProjectionSnapshot.gameweek.in_(list(checked) or [-1]),
         )
     ).all()
     by_gw: dict[int, list[ProjectionSnapshot]] = {}
@@ -587,7 +661,7 @@ def diagnostics(db: Session,
     freshness = []
     for gw in sorted(by_gw):
         caps = [_aware(s.captured_at) for s in by_gw[gw] if s.captured_at]
-        dl = _aware(gws[gw].deadline_time)
+        dl = _aware(rs.deadlines.get(gw))
         if not caps or dl is None:
             continue
         last = max(caps)
@@ -602,10 +676,9 @@ def diagnostics(db: Session,
     odds: dict[tuple[int, int], float] = {}
     odds_rows = 0
     for o in db.scalars(
-        select(PlayerGoalOdds).where(PlayerGoalOdds.gameweek.in_(list(gws) or [-1]))
+        select(PlayerGoalOdds).where(PlayerGoalOdds.gameweek.in_(list(checked) or [-1]))
     ).all():
-        g = gws.get(o.gameweek)
-        dl = _aware(g.deadline_time) if g else None
+        dl = _aware(rs.deadlines.get(o.gameweek))
         got = _aware(o.fetched_at)
         p = o.prob_raw
         # chỉ giá lấy TRƯỚC deadline — giá sau đó đã biết đội hình
@@ -631,7 +704,7 @@ def diagnostics(db: Session,
     rows = []
     for gw in sorted(by_gw):
         try:
-            data = live(gw, bool(gws[gw].data_checked))
+            data = live(gw, checked[gw])
         except Exception as exc:
             log.warning("Không lấy được /event/%s/live/: %s", gw, exc)
             continue
@@ -790,7 +863,8 @@ def _points_by_identifier(explain: list[dict]) -> dict[str, float]:
 
 def luck_table(db: Session, last: int = 6,
                min_minutes_per_gw: float = LUCK_MIN_MINUTES_PER_GW,
-               live: Callable[[int, bool], dict[int, dict]] | None = None) -> dict:
+               live: Callable[[int, bool], dict[int, dict]] | None = None,
+               status: Callable[[], RoundStatus | None] | None = None) -> dict:
     """Ai may, ai xui trong `last` vòng đã đá xong gần nhất.
 
     điểm đáng được = điểm tiên tri + bonus thật; may/xui = điểm thật − điểm đáng được.
@@ -808,10 +882,8 @@ def luck_table(db: Session, last: int = 6,
 
     live = live or fetch_live
     last = max(1, min(int(last), 38))
-    finished = db.scalars(
-        select(Gameweek).where(Gameweek.finished.is_(True))
-        .order_by(Gameweek.id.desc()).limit(last)
-    ).all()
+    rs = round_state(db, status)
+    window = sorted(rs.finished)[-last:]
 
     players = {p.id: p for p in db.scalars(select(Player)).all()}
     teams = dict(db.execute(select(Team.id, Team.short_name)).all())
@@ -819,14 +891,14 @@ def luck_table(db: Session, last: int = 6,
     agg: dict[int, dict] = {}
     ok: list[int] = []
     failed: list[int] = []
-    for g in sorted(finished, key=lambda x: x.id):
+    for gw in window:
         try:
-            data = live(g.id, bool(g.data_checked))
+            data = live(gw, rs.finished[gw])
         except Exception as exc:          # một vòng hỏng không kéo sập cả bảng
-            log.warning("Không lấy được /event/%s/live/: %s", g.id, exc)
-            failed.append(g.id)
+            log.warning("Không lấy được /event/%s/live/: %s", gw, exc)
+            failed.append(gw)
             continue
-        ok.append(g.id)
+        ok.append(gw)
         for pid, el in data.items():
             stats, explain = el.get("stats") or {}, el.get("explain") or []
             mins = int(stats.get("minutes") or 0)
@@ -857,8 +929,7 @@ def luck_table(db: Session, last: int = 6,
     min_minutes = round(min_minutes_per_gw * len(ok))
     # Vòng đang đá dở (FPL chưa chốt): chưa vào bảng, nhưng trang cần biết để
     # nói rõ "vòng gần nhất" là vòng nào.
-    current = db.scalars(select(Gameweek).where(Gameweek.is_current.is_(True))).first()
-    in_progress = current.id if current is not None and not current.finished else None
+    in_progress = rs.current if rs.current is not None and rs.current not in rs.finished else None
     next_gw = planning_start_gw(db)
     next_xp = {pid: pp.xp for pid, pp in projections_for_gw(db, next_gw).items()}
 

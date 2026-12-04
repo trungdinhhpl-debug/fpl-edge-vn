@@ -191,8 +191,8 @@ function LuckSection() {
           <p className="rounded-md bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
             {data.in_progress_gameweek && (
               <>
-                Vòng {data.in_progress_gameweek} đang đá dở nên chưa vào bảng — sẽ tự có
-                khi FPL chốt điểm cả vòng.{" "}
+                Vòng {data.in_progress_gameweek} chưa được FPL chốt điểm nên chưa vào bảng —
+                sẽ tự có ngay khi FPL chốt cả vòng.{" "}
               </>
             )}
             {last === 1 && (

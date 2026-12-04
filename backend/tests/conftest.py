@@ -30,6 +30,12 @@ def _seed():
             pass
 
 
+@pytest.fixture(autouse=True)
+def _no_fpl_round_status(monkeypatch):
+    """Không gọi mạng: trang tiên tri chỉ dựa vào DB, trừ khi test tự đưa `status`."""
+    monkeypatch.setattr("app.services.oracle.fpl_round_status", lambda: None)
+
+
 @pytest.fixture
 def db():
     session = SessionLocal()
