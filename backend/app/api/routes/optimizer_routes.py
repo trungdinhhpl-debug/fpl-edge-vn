@@ -193,6 +193,17 @@ def model_oracle_snapshots(db: Session = Depends(get_db)) -> dict:
     return snapshot_rows(db)
 
 
+@router.get("/model/decisions/{kind}")
+def model_decisions(kind: str, db: Session = Depends(get_db)) -> dict:
+    """Từng khuyến nghị đã chấm (next_gw | free_hit | wildcard) kèm thiết lập và
+    đội hình — chỉ đọc, để soi vì sao một loại quyết định thắng hay thua."""
+    from app.services.decision_grading import graded_runs
+
+    if kind not in ("next_gw", "free_hit", "wildcard"):
+        raise HTTPException(404, "kind phải là next_gw, free_hit hoặc wildcard")
+    return graded_runs(db, kind)
+
+
 @router.post("/model/snapshot")
 def model_snapshot(db: Session = Depends(get_db), gameweek: int | None = None) -> dict:
     """Đóng băng dự báo của vòng sắp tới để sau này chấm được.

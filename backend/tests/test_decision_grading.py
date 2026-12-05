@@ -216,3 +216,25 @@ def test_waiting_reason_names_the_round_it_waits_for(db):
         assert "chưa cái nào rơi vào" not in why
     finally:
         db.rollback()
+
+
+def test_settings_are_written_next_to_the_score():
+    """Đội khoá ba người là quyết định của người bấm — điểm phải ghi kèm điều đó."""
+    from app.services.decision_grading import settings_text
+
+    assert settings_text("wildcard", {"mode": "aggressive", "horizon": 8, "budget": 1000,
+                                      "locked": [1, 2], "excluded": [], "eo_weight": 1.0}) \
+        == "đuổi hạng, tối ưu 8 vòng, khoá 2, EO +1"
+    assert settings_text("free_hit", {"mode": "max_ep", "budget": 950}) == "tối đa điểm, £95.0m"
+
+
+def test_decisions_endpoint_is_read_only_and_checks_kind():
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    client = TestClient(app)
+    r = client.get("/api/model/decisions/wildcard")
+    assert r.status_code == 200
+    assert {"saved", "distinct", "graded"} <= set(r.json())
+    assert client.get("/api/model/decisions/long_term").status_code == 404

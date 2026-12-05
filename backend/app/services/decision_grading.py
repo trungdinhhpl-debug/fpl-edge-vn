@@ -49,6 +49,9 @@ class Graded:
     value: float         # điểm ròng / điểm hơn mốc
     label: str           # mô tả ngắn cho giao diện
     extra: dict = field(default_factory=dict)
+    # Thiết lập + đội hình + điểm từng vòng — chỉ cho endpoint soi lỗi, quá nặng
+    # để đi kèm trang Performance.
+    debug: dict = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         return {"gw": self.gw, "value": round(self.value, 1), "label": self.label,
@@ -205,7 +208,7 @@ def _ids(rows) -> list[int]:
 
 
 def _runs(db: Session, kind: str) -> tuple[int, list[tuple]]:
-    """(số dòng, [(lúc lưu, params, result, start_gw)]) — sớm nhất trước."""
+    """(số dòng, [(lúc lưu, params, result, start_gw, run)]) — sớm nhất trước."""
     rows = db.scalars(
         select(OptimizationRun).where(OptimizationRun.kind == kind)
         .order_by(OptimizationRun.created_at, OptimizationRun.id)
@@ -217,7 +220,7 @@ def _runs(db: Session, kind: str) -> tuple[int, list[tuple]]:
             result = json.loads(r.result_json or "{}")
         except (TypeError, ValueError):
             params, result = None, None
-        out.append((_aware(r.created_at), params, result, r.start_gw))
+        out.append((_aware(r.created_at), params, result, r.start_gw, r))
     return len(rows), out
 
 
@@ -252,7 +255,7 @@ def grade_all(db: Session) -> dict[str, KindReport]:
     for kind, rep in reports.items():
         rep.saved, runs = _runs(db, kind)
         seen: set[tuple] = set()
-        for created, params, result, start_gw in runs:
+        for created, params, result, start_gw, run in runs:
             if not isinstance(result, dict) or result.get("status") not in (None, "Optimal"):
                 rep.unreadable += 1
                 continue
@@ -330,31 +333,122 @@ def grade_all(db: Session) -> dict[str, KindReport]:
                 # mục tiêu (bị núm EO bơm lên tới ~107), đặt cạnh điểm thật sẽ đọc
                 # nhầm thành "mô hình tự tin gấp đôi".
                 rep.graded.append(Graded(gw, float(got - avg),
-                    f"đội Free Hit {got}đ, trung bình FPL {avg}đ",
-                    {"points": got, "average": avg}))
+                    f"đội Free Hit {got}đ, trung bình FPL {avg}đ · {settings_text(kind, params)}",
+                    {"points": got, "average": avg},
+                    _debug(run, params, result, [gw], weeks, names, pos, [got])))
                 continue
 
             # Wildcard: vòng đầu dùng đúng đội hình đã khuyên; các vòng sau mô hình
             # tự xếp lại XI + băng từ xP ĐÃ ĐÓNG BĂNG trước deadline vòng đó — như
             # một người dùng nghe theo nó, không phải nhìn kết quả rồi mới xếp.
             squad = starting + bench
-            total = 0
+            per_week = []
             for g in span:
                 if g == gw:
-                    total += play_week(starting, bench, captain, vice, pos, weeks[g])
+                    per_week.append(play_week(starting, bench, captain, vice, pos, weeks[g]))
                     continue
                 xp = _snapshot_xp(db, g, squad)
                 if xp:
                     xi, bn, c, v = best_xi(squad, pos, xp)
                 else:
                     xi, bn, c, v = starting, bench, captain, vice
-                total += play_week(xi, bn, c, v, pos, weeks[g])
+                per_week.append(play_week(xi, bn, c, v, pos, weeks[g]))
+            total = sum(per_week)
             avg_sum = sum(avgs)
             rep.graded.append(Graded(gw, float(total - avg_sum),
-                f"đội Wildcard {total}đ qua GW{gw}–GW{last}, trung bình FPL {avg_sum}đ",
-                {"points": total, "average": avg_sum, "last_gw": last}))
+                f"đội Wildcard {total}đ qua GW{gw}–GW{last}, trung bình FPL {avg_sum}đ"
+                f" · {settings_text(kind, params)}",
+                {"points": total, "average": avg_sum, "last_gw": last},
+                _debug(run, params, result, span, weeks, names, pos, per_week,
+                       averages=avgs)))
 
     return reports
+
+
+
+# ------------------------------------------------------------ thiết lập ----
+MODE_VI = {"max_ep": "tối đa điểm", "balanced": "cân bằng", "aggressive": "đuổi hạng"}
+
+
+def settings_text(kind: str, params: dict | None) -> str:
+    """Thiết lập người dùng đã chọn, gọn một dòng — để đọc được VÌ SAO một đội lạ.
+
+    Một đội Wildcard khoá ba người hay nghiêng hẳn ra khỏi đám đông là quyết định
+    của người bấm, không phải của mô hình; điểm của nó không nói gì về mô hình
+    nếu không ghi kèm điều đó.
+    """
+    p = params or {}
+    parts = [MODE_VI.get(p.get("mode"), p.get("mode") or "?")]
+    if kind == "wildcard" and p.get("horizon"):
+        parts.append(f"tối ưu {p['horizon']} vòng")
+    if p.get("budget") not in (None, 1000):
+        parts.append(f"£{p['budget'] / 10:.1f}m")
+    if p.get("locked"):
+        parts.append(f"khoá {len(p['locked'])}")
+    if p.get("excluded"):
+        parts.append(f"loại {len(p['excluded'])}")
+    if p.get("eo_weight"):
+        parts.append(f"EO {p['eo_weight']:+g}")
+    if p.get("gameweek") and kind == "free_hit":
+        parts.append("chọn vòng tay")
+    return ", ".join(parts)
+
+
+def _debug(run, params: dict | None, result: dict, span: list[int],
+           weeks: dict[int, Week], names: dict[int, str], pos: dict[int, int],
+           per_week: list[int], averages: list[int] | None = None) -> dict:
+    rows = {r.get("id"): r for r in (result.get("starting") or []) + (result.get("bench") or [])
+            if isinstance(r, dict)}
+    starting = set(_ids(result.get("starting")))
+    squad = []
+    for pid in _ids(result.get("starting")) + _ids(result.get("bench")):
+        r = rows.get(pid, {})
+        squad.append({
+            "id": pid, "name": names.get(pid, f"#{pid}"), "pos": pos.get(pid),
+            "price": r.get("price"), "xp_next": r.get("xp"),
+            "xp_horizon": r.get("xp_horizon"),
+            "starter": pid in starting,
+            "captain": pid == result.get("captain"),
+            "points": [weeks.get(g, {}).get(pid, (0, 0))[0] for g in span],
+            "minutes": [weeks.get(g, {}).get(pid, (0, 0))[1] for g in span],
+        })
+    return {
+        "run_id": run.id,
+        "created_at": iso(run.created_at),
+        "model_version": run.model_version,
+        "settings": {k: (params or {}).get(k) for k in
+                     ("mode", "horizon", "budget", "eo_weight", "league_id",
+                      "locked", "excluded", "gameweek")},
+        "gameweeks": span,
+        "team_points": per_week,
+        "averages": averages,
+        "total_cost": result.get("total_cost"),
+        "squad": squad,
+    }
+
+
+def iso(dt: datetime | None) -> str | None:
+    dt = _aware(dt)
+    return dt.isoformat() if dt else None
+
+
+def graded_runs(db: Session, kind: str) -> dict:
+    """Mọi khuyến nghị `kind` đã chấm, kèm thiết lập + đội hình + điểm từng vòng.
+
+    Chỉ đọc. Để soi vì sao một loại khuyến nghị thắng/thua mà không cần quyền đọc
+    DB production — cùng tinh thần với `/api/model/oracle/snapshots`. Không có dữ
+    liệu người dùng: `optimization_runs` không lưu Team ID, và đội Free Hit /
+    Wildcard là đội do mô hình dựng.
+    """
+    rep = grade_all(db)[kind]
+    return {
+        "kind": kind,
+        "saved": rep.saved,
+        "distinct": rep.distinct,
+        "after_deadline": rep.after_deadline,
+        "waiting": sorted(rep.waiting),
+        "graded": [{**g.as_dict(), **g.debug} for g in rep.graded],
+    }
 
 
 def pending_reason(rep: KindReport, finished: set[int], how_to_get: str) -> str:
