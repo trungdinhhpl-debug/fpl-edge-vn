@@ -366,6 +366,53 @@ def grade_all(db: Session) -> dict[str, KindReport]:
 
 
 
+# ------------------------------------------------------- quyết định độc lập ----
+# Hai đội cùng vòng, cùng phiên bản engine, chung từ chừng này cầu thủ trở lên là
+# MỘT quyết định. Đo trên production 05/12/2026: 25 đội Wildcard GW1 chung trung
+# bình 9,8/15 người, B.Fernandes làm đội trưởng ở 26/30 đội — bấm thử lần lượt
+# chế độ × EO ra những đội gần như y hệt, và đếm từng cái là bơm cỡ mẫu lên gấp đôi.
+SAME_DECISION_OVERLAP = 12
+
+
+@dataclass
+class Cluster:
+    gw: int
+    version: str
+    members: list[Graded]
+
+    @property
+    def value(self) -> float:
+        return sum(g.value for g in self.members) / len(self.members)
+
+
+def independent(graded: list[Graded]) -> list[Cluster]:
+    """Gộp các đội gần trùng thành một quyết định; giá trị cụm = trung bình thành viên.
+
+    Duyệt theo thứ tự lưu (graded đã sắp theo thời gian); mỗi đội vào cụm ĐẦU TIÊN
+    cùng vòng, cùng engine, chung ≥ SAME_DECISION_OVERLAP cầu thủ với đội mở cụm.
+    """
+    clusters: list[tuple[set[int], Cluster]] = []
+    for g in graded:
+        ids = {p["id"] for p in g.debug.get("squad", [])}
+        version = g.debug.get("model_version") or "?"
+        for head, c in clusters:
+            if c.gw == g.gw and c.version == version and \
+                    len(head & ids) >= SAME_DECISION_OVERLAP:
+                c.members.append(g)
+                break
+        else:
+            clusters.append((ids, Cluster(g.gw, version, [g])))
+    return [c for _, c in clusters]
+
+
+def version_key(v: str) -> tuple:
+    """'xp-0.10.0' -> (0, 10, 0): so đúng thứ tự, không theo chữ (0.10 sau 0.9)."""
+    out = []
+    for part in (v or "").replace("xp-", "").split("."):
+        out.append(int(part) if part.isdigit() else -1)
+    return tuple(out)
+
+
 # ------------------------------------------------------------ thiết lập ----
 MODE_VI = {"max_ep": "tối đa điểm", "balanced": "cân bằng", "aggressive": "đuổi hạng"}
 

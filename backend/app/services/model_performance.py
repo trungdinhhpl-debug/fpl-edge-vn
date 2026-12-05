@@ -979,9 +979,12 @@ def decision_metrics(db: Session) -> dict:
     """
     from app.models import OptimizationRun
     from app.services.decision_grading import (
+        SAME_DECISION_OVERLAP,
         WILDCARD_WINDOW,
         grade_all,
+        independent,
         pending_reason,
+        version_key,
     )
 
     cap = captain_hit_rate(db)
@@ -1035,17 +1038,68 @@ def decision_metrics(db: Session) -> dict:
 
     # --- Free Hit / Wildcard: hơn mốc trung bình FPL ---------------------------
     def vs_average(rep, label: str, how: str, unit: str) -> Metric:
+        """Trung bình trên các QUYẾT ĐỊNH ĐỘC LẬP, không trên từng lần bấm."""
         if not rep.graded:
             return Metric(label=label, status="no_data",
                           unlock=pending_reason(rep, finished, how))
-        gains = [g.value for g in rep.graded]
+        clusters = independent(rep.graded)
+        gains = [c.value for c in clusters]
         mean_gain = sum(gains) / len(gains)
         beat = sum(1 for v in gains if v > 0)
+        merged = (
+            f" từ {len(rep.graded)} đội đã chấm — đội cùng vòng, cùng phiên bản engine, "
+            f"chung ≥{SAME_DECISION_OVERLAP}/15 cầu thủ tính là một"
+            if len(clusters) < len(rep.graded) else ""
+        )
         return Metric(
             label=label, value=mean_gain, n=len(gains), status="ok",
             display=f"{mean_gain:+.1f} điểm{unit}",
-            note=(f"Hơn trung bình FPL {beat}/{len(gains)} lần." + small(len(gains))),
+            note=(f"{len(gains)} quyết định độc lập{merged}. Hơn trung bình FPL "
+                  f"{beat}/{len(gains)}." + small(len(gains))),
         )
+
+    def by_version(rep) -> list[dict]:
+        """Kết quả tách theo phiên bản engine — số của engine cũ không nói gì về
+        engine đang chạy, gộp chung thì người đọc sẽ gán nó cho engine mới."""
+        groups: dict[str, list] = {}
+        for c in independent(rep.graded):
+            groups.setdefault(c.version, []).append(c)
+        return [
+            {
+                "version": v,
+                "value": round(sum(c.value for c in cs) / len(cs), 1),
+                "decisions": len(cs),
+                "runs": sum(len(c.members) for c in cs),
+                "current": v == settings.model_version,
+            }
+            for v, cs in sorted(groups.items(), key=lambda kv: version_key(kv[0]))
+        ]
+
+    def current_engine_note(rep, what: str) -> str:
+        if not rep.graded:
+            return ""
+        if any(g.debug.get("model_version") == settings.model_version for g in rep.graded):
+            return ""
+        newest = max((g.debug.get("model_version") or "?" for g in rep.graded), key=version_key)
+        return (f"Engine đang chạy ({settings.model_version}) chưa có {what} nào được "
+                f"chấm — mới nhất là {newest}. Các số dưới đây đo engine cũ.")
+
+    def cluster_details(rep) -> list[dict]:
+        out = []
+        for c in sorted(independent(rep.graded), key=lambda c: -c.gw)[:8]:
+            head = c.members[0]
+            k = len(c.members)
+            if k == 1:
+                label = head.label
+            else:
+                # Nhãn đội đầu ghi điểm của RIÊNG đội đó — đặt cạnh số trung bình cụm
+                # thì phải nói rõ, không người đọc sẽ thấy hai con số vênh nhau.
+                vals = [g.value for g in c.members]
+                label = (f"{k} đội gần trùng, từ {min(vals):+.0f} đến {max(vals):+.0f}, "
+                         f"lấy trung bình · đội đầu: {head.label}")
+            out.append({"gw": c.gw, "value": round(c.value, 1),
+                        "label": f"{label} · {c.version}"})
+        return out
 
     fh = reports["free_hit"]
     wc = reports["wildcard"]
@@ -1096,7 +1150,9 @@ def decision_metrics(db: Session) -> dict:
                 fh, "Điểm tăng thêm",
                 "Cần chạy Free Hit Lab cho vòng bạn định dùng chip.", "",
             ).as_dict(),
-            "details": details(fh.graded),
+            "details": cluster_details(fh),
+            "by_version": by_version(fh),
+            "note": current_engine_note(fh, "đội Free Hit"),
         },
         {
             "metric": f"Wildcard gain sau {WILDCARD_WINDOW} vòng",
@@ -1113,7 +1169,9 @@ def decision_metrics(db: Session) -> dict:
                 "Cần chạy tối ưu Wildcard cho vòng bạn định dùng chip.",
                 f"/{WILDCARD_WINDOW} vòng",
             ).as_dict(),
-            "details": details(wc.graded),
+            "details": cluster_details(wc),
+            "by_version": by_version(wc),
+            "note": current_engine_note(wc, "đội Wildcard"),
         },
         {
             "metric": "Bench order points gained",

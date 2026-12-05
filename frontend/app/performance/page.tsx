@@ -261,6 +261,23 @@ export default function PerformancePage() {
                           ))}
                         </div>
                       )}
+                      {/* Tách theo phiên bản engine: số của engine cũ không nói gì
+                          về engine đang chạy, gộp chung thì dễ gán nhầm. */}
+                      {row.by_version?.length > 0 && (
+                        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+                          {row.by_version.map((v: any) => (
+                            <span key={v.version} className="text-muted-foreground">
+                              {v.version}
+                              {v.current && " (đang chạy)"}:{" "}
+                              <b className={`tabular-nums ${v.value > 0 ? "text-positive" : v.value < 0 ? "text-danger" : "text-foreground"}`}>
+                                {v.value > 0 ? "+" : ""}{v.value}
+                              </b>{" "}
+                              · {v.decisions} quyết định
+                              {v.runs > v.decisions && <> ({v.runs} đội)</>}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                       {/* Từng khuyến nghị đã chấm — để con số trung bình kiểm lại được. */}
                       {row.details?.length > 0 && (
                         <ul className="mt-2 space-y-0.5 text-xs text-muted-foreground">
@@ -273,7 +290,7 @@ export default function PerformancePage() {
                             </li>
                           ))}
                           {row.result?.n > row.details.length && (
-                            <li>… và {row.result.n - row.details.length} khuyến nghị khác đã chấm.</li>
+                            <li>… và {row.result.n - row.details.length} mục khác đã chấm.</li>
                           )}
                         </ul>
                       )}

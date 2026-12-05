@@ -169,6 +169,12 @@ def test_saved_recommendations_are_graded_against_real_points(db):
             "captain": f[0], "vice_captain": f[1], "squad_ids": squad,
         }
         db.add(_run("free_hit", 1, {}, {**lineup, "gameweek": 1, "xi_xp": 50.0}, before))
+        # Bấm lại với một tiền đạo dự bị khác: 14/15 người trùng -> CÙNG một quyết
+        # định, không phải mẫu thứ hai. (f[2] không vào sân nên điểm vẫn 44.)
+        w = _pick(players, FWD, 1, skip=squad + [x, y, z])[0]
+        near = {**lineup, "bench": [{"id": i} for i in bench[:3] + [w]],
+                "squad_ids": squad[:-1] + [w]}
+        db.add(_run("free_hit", 1, {}, {**near, "gameweek": 1}, before.replace(day=3)))
         db.add(_run("wildcard", 1, {}, {**lineup, "gameweeks": [1, 2, 3, 4, 5, 6]}, before))
         db.flush()
 
@@ -189,6 +195,16 @@ def test_saved_recommendations_are_graded_against_real_points(db):
         fh = rows["Điểm Free Hit tăng thêm"]["result"]
         assert fh["status"] == "ok"
         assert fh["value"] == pytest.approx(44 - 40)
+        assert fh["n"] == 1                                  # hai đội gần trùng = một
+        assert "1 quyết định độc lập từ 2 đội đã chấm" in fh["note"]
+        fh_row = rows["Điểm Free Hit tăng thêm"]
+        assert fh_row["by_version"] == [
+            {"version": "t", "value": 4.0, "decisions": 1, "runs": 2, "current": False},
+        ]
+        assert fh_row["details"][0]["label"].startswith("2 đội gần trùng, từ +4 đến +4")
+        # Engine đang chạy chưa có đội nào được chấm -> phải nói thẳng ra.
+        assert "chưa có đội Free Hit nào được chấm" in fh_row["note"]
+        assert "mới nhất là t" in fh_row["note"]
 
         # Wildcard: GW1 44; GW2 xếp theo xP đóng băng -> m[4] vào XI, đeo băng:
         # 10 × 1 + 5 + 5 = 20; GW3–5 đội đã khuyên: 11 + 1 = 12 mỗi vòng.
@@ -216,6 +232,42 @@ def test_waiting_reason_names_the_round_it_waits_for(db):
         assert "chưa cái nào rơi vào" not in why
     finally:
         db.rollback()
+
+
+def _g(gw, value, ids, version="xp-0.6.0"):
+    from app.services.decision_grading import Graded
+
+    return Graded(gw=gw, value=value, label=f"đội {value}",
+                  debug={"model_version": version,
+                         "squad": [{"id": i} for i in ids]})
+
+
+def test_near_duplicate_squads_are_one_decision():
+    """25 đội Wildcard GW1 trên production chung trung bình 9,8/15 người — đếm
+    từng lần bấm là đếm một quyết định nhiều lần."""
+    from app.services.decision_grading import independent
+
+    base = list(range(1, 16))
+    clusters = independent([
+        _g(1, -30, base),
+        _g(1, -20, base[:12] + [16, 17, 18]),          # chung 12/15 -> cùng cụm
+        _g(1, 10, base[:11] + [16, 17, 18, 19]),       # chung 11/15 -> cụm mới
+        _g(1, 5, base, version="xp-0.10.0"),            # khác engine -> cụm mới
+        _g(2, 0, base),                                 # khác vòng -> cụm mới
+    ])
+    assert [(c.gw, c.version, len(c.members), c.value) for c in clusters] == [
+        (1, "xp-0.6.0", 2, -25),
+        (1, "xp-0.6.0", 1, 10),
+        (1, "xp-0.10.0", 1, 5),
+        (2, "xp-0.6.0", 1, 0),
+    ]
+
+
+def test_versions_sort_by_number_not_by_text():
+    from app.services.decision_grading import version_key
+
+    assert sorted(["xp-0.10.0", "xp-0.9.0", "xp-0.6.0", "xp-0.18.0"], key=version_key) \
+        == ["xp-0.6.0", "xp-0.9.0", "xp-0.10.0", "xp-0.18.0"]
 
 
 def test_settings_are_written_next_to_the_score():
